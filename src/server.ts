@@ -18,6 +18,7 @@ const HTML_HEADERS = {
   "Cache-Control": "no-store",
   "X-Frame-Options": "DENY",
   "Referrer-Policy": "no-referrer",
+  "Strict-Transport-Security": "max-age=63072000",
 };
 const CSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'";
 

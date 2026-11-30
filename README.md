@@ -5,8 +5,10 @@ A small OAuth 2.1 authorization server for MCP servers and other APIs. Users sig
 Install:
 
 ```
-npm install
+git clone git@github.com:jbroll/simple-auth.git && cd simple-auth && npm install
 ```
+
+Production runs at `https://auth.rkroll.com`. See [Deploy](docs/install.md#deploy).
 
 Connect Claude Code to an MCP server that uses it:
 

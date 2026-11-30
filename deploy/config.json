@@ -1,0 +1,16 @@
+{
+  "issuer": "https://auth.rkroll.com",
+  "host": "127.0.0.1",
+  "port": 3020,
+  "dbPath": "/var/lib/simple-auth/data/oauth.db",
+  "resources": ["https://code.rkroll.com/mcp"],
+  "scopes": ["mcp"],
+  "trustProxy": true,
+  "mail": {
+    "transport": "smtp",
+    "from": "auth@rkroll.com",
+    "host": "smtp.purelymail.com",
+    "port": 465,
+    "secure": true
+  }
+}

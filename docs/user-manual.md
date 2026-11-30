@@ -6,7 +6,7 @@
 npm start
 ```
 
-Reads the config (`$SIMPLE_OAUTH_CONFIG`, default `./config.json`), opens the database, creates the first signing key if there is none, and listens on `host:port`. Run it behind a reverse proxy that terminates TLS; set `trustProxy` to `true` there so rate limits use the last `X-Forwarded-For` entry instead of the proxy's address.
+Reads the config (the first argument to `src/main.ts`, else `$SIMPLE_OAUTH_CONFIG`, else `./config.json`), opens the database, creates the first signing key if there is none, and listens on `host:port`. Run it behind a reverse proxy that terminates TLS; set `trustProxy` to `true` there so rate limits use the last `X-Forwarded-For` entry instead of the proxy's address.
 
 Each request logs one line, `method path status ms`. The path never includes the query string, and bodies, codes and tokens are never logged. An unexpected error returns `500` with a generic body and logs the method, path and error class only.
 

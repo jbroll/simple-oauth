@@ -4,7 +4,7 @@ import { activeKey } from "./keys.ts";
 import { createMailer } from "./mail.ts";
 import { createServer } from "./server.ts";
 
-const cfg = loadConfig();
+const cfg = loadConfig(process.argv[2]);
 const db = openDb(cfg.dbPath);
 activeKey(db);
 createServer(cfg, db, createMailer(cfg.mail)).listen(cfg.port, cfg.host, () => {

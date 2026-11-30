@@ -52,6 +52,30 @@ AUTH_PASS=...
 - Set `trustProxy` to `true` and make the proxy set `X-Forwarded-For`. The server uses the last entry. With `trustProxy` on and no proxy in front, clients can fake their address and dodge rate limits.
 - Pass the `Host`, path and body through unchanged.
 
+## Deploy
+
+Production is `https://auth.rkroll.com` on the code.rkroll.com VPS (`rkr-blog.rkroll.com`, 72.62.80.9), deployed with [deploy.sh](https://github.com/jbroll/deploy.sh) from `deploy.conf`:
+
+```
+~/src/deploy.sh/deploy.sh init .     # first time: certificate, Apache vhost, systemd unit
+~/src/deploy.sh/deploy.sh update .   # code changes
+```
+
+- The app is in `/opt/simple-auth` and runs as `www-data` under the `simple-auth` systemd unit on `127.0.0.1:3020`. Apache proxies `auth.rkroll.com` to it.
+- Config is `deploy/config.json`, passed to `src/main.ts` as its argument. The database is `/var/lib/simple-auth/data/oauth.db`.
+- The local `secrets.env` is copied to `/etc/simple-auth.env` and loaded by the unit.
+- `APACHE_SECURITY_HEADERS` is off because Apache's headers would replace the server's stricter `X-Frame-Options` and `Referrer-Policy`. The server sends HSTS itself.
+
+Admin on the server:
+
+```
+ssh john@rkr-blog.rkroll.com
+cd /opt/simple-auth
+sudo -u www-data env SIMPLE_OAUTH_CONFIG=deploy/config.json node src/admin.ts users list
+```
+
+Logs: `sudo journalctl -u simple-auth`.
+
 ## Data
 
 All state is the SQLite file at `dbPath`, which runs in WAL mode: copy the `-wal` and `-shm` files with it, or take a consistent copy with `sqlite3 oauth.db ".backup copy.db"`. It holds the allowlist, clients, grants, hashed refresh tokens and the signing keys. Losing it signs everyone out and invalidates issued tokens. Protect backups like the config.
