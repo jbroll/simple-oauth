@@ -17,6 +17,18 @@ A client gets an ID in one of two ways:
 - Dynamic registration (RFC 7591). `redirect_uris` is required. `token_endpoint_auth_method`, if sent, must be `none`, and `grant_types` may contain only `authorization_code` and `refresh_token`. Errors are `400` `invalid_redirect_uri` or `invalid_client_metadata`; success is `201` with the new `client_id`.
 - Client ID metadata document. A `client_id` that is an `https` URL is fetched as the client's metadata. The URL must use port 443, have a path, and have no fragment; its host must not be an IP address or `localhost` and must not resolve to a loopback, private, link-local, CGNAT or unspecified address. The fetch does not follow redirects, times out after 5 seconds, and reads at most 10 240 bytes. The document must be JSON with `client_id` equal to the URL and allowed `redirect_uris`. The consent screen shows the URL's host, since `client_name` is self-asserted.
 
+## Tokens
+
+An authorization code is single use and expires after 60 seconds. Exchanging it requires the same `client_id` and `redirect_uri` it was issued for and a PKCE (S256) `code_verifier`. Exchanging a code a second time fails and revokes the grant the first exchange created, along with every token from it.
+
+A successful exchange or refresh returns `access_token`, `token_type` `Bearer`, `expires_in` `900`, `refresh_token` and `scope`. Access token claims are `iss`, `sub` (the email), `aud` (the resource URL), `client_id`, `scope`, `iat` and `exp`.
+
+Refresh tokens are opaque, valid for 30 days, and rotated on every use: each refresh returns a new one and spends the old one. Presenting a spent refresh token revokes the whole grant. A refresh token works only for the client it was issued to.
+
+A bad, unknown, expired, reused or revoked code or refresh token is `invalid_grant`. A missing parameter is `invalid_request`. Codes and refresh tokens are stored only as SHA-256 hashes.
+
+Consent is remembered per email, client and resource. Revoking a client's grants also forgets its consents.
+
 ## Resource-server kit
 
 `simple-oauth/kit` is a dependency-free module for services that accept access tokens from this server. It uses only `node:crypto` and the global `fetch`.

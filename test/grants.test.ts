@@ -1,0 +1,139 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { openDb } from "../src/db.ts";
+import { pkceS256 } from "../src/crypto.ts";
+import {
+  exchangeAuthCode, hasConsent, issueAuthCode, listGrants, recordConsent, refresh, revokeClientGrants, revokeGrant,
+} from "../src/grants.ts";
+
+const ISS = "https://auth.example.com";
+const VERIFIER = "v".repeat(43);
+const params = {
+  client_id: "c1", email: "a@example.com", redirect_uri: "http://localhost/cb",
+  code_challenge: pkceS256(VERIFIER), resource: "https://code.example.com/mcp", scope: "mcp",
+};
+
+const setup = () => {
+  const db = openDb(join(mkdtempSync(join(tmpdir(), "so-")), "db.sqlite"));
+  const code = issueAuthCode(db, params, 1000);
+  const exchange = (at = 1001, p: Partial<{ code: string; client_id: string; redirect_uri: string; code_verifier: string }> = {}) =>
+    exchangeAuthCode(db, ISS, { code, client_id: "c1", redirect_uri: params.redirect_uri, code_verifier: VERIFIER, ...p }, at);
+  return { db, code, exchange };
+};
+
+const ok = (r: ReturnType<typeof refresh>) => {
+  assert.ok(r.ok);
+  return r.body;
+};
+const bad = { ok: false, error: "invalid_grant" };
+
+test("exchange returns tokens with the right shape and claims", () => {
+  const { exchange } = setup();
+  const body = ok(exchange());
+  assert.equal(body.token_type, "Bearer");
+  assert.equal(body.expires_in, 900);
+  assert.equal(body.scope, "mcp");
+  const claims = JSON.parse(Buffer.from(body.access_token.split(".")[1], "base64url").toString());
+  assert.equal(claims.aud, params.resource);
+  assert.equal(claims.iss, ISS);
+  assert.equal(claims.sub, "a@example.com");
+  assert.equal(claims.client_id, "c1");
+  assert.equal(claims.scope, "mcp");
+  assert.equal(claims.exp - claims.iat, 900);
+});
+
+test("wrong PKCE verifier is invalid_grant", () => {
+  assert.deepEqual(setup().exchange(1001, { code_verifier: "w".repeat(43) }), bad);
+});
+
+test("missing verifier is invalid_request", () => {
+  assert.deepEqual(setup().exchange(1001, { code_verifier: "" }), { ok: false, error: "invalid_request" });
+});
+
+test("code expires after 60 seconds", () => {
+  assert.deepEqual(setup().exchange(1061), bad);
+  assert.ok(setup().exchange(1059).ok);
+});
+
+test("unknown code is invalid_grant", () => {
+  assert.deepEqual(setup().exchange(1001, { code: "nope" }), bad);
+});
+
+test("mismatched client_id or redirect_uri is invalid_grant", () => {
+  assert.deepEqual(setup().exchange(1001, { client_id: "c2" }), bad);
+  assert.deepEqual(setup().exchange(1001, { redirect_uri: "http://localhost/other" }), bad);
+});
+
+test("code reuse revokes the first exchange's refresh token", () => {
+  const { db, exchange } = setup();
+  const first = ok(exchange());
+  assert.deepEqual(exchange(1002), bad);
+  assert.deepEqual(refresh(db, ISS, { refresh_token: first.refresh_token, client_id: "c1" }, 1003), bad);
+  assert.ok(listGrants(db)[0].revoked_at);
+});
+
+test("refresh rotates, and reuse of a rotated token revokes the grant", () => {
+  const { db, exchange } = setup();
+  const first = ok(exchange());
+  const second = ok(refresh(db, ISS, { refresh_token: first.refresh_token, client_id: "c1" }, 1002));
+  assert.notEqual(second.refresh_token, first.refresh_token);
+  assert.deepEqual(refresh(db, ISS, { refresh_token: first.refresh_token, client_id: "c1" }, 1003), bad);
+  assert.deepEqual(refresh(db, ISS, { refresh_token: second.refresh_token, client_id: "c1" }, 1004), bad);
+});
+
+test("refresh with another client_id is invalid_grant", () => {
+  const { db, exchange } = setup();
+  const first = ok(exchange());
+  assert.deepEqual(refresh(db, ISS, { refresh_token: first.refresh_token, client_id: "c2" }, 1002), bad);
+});
+
+test("refresh token expires after 30 days", () => {
+  const { db, exchange } = setup();
+  const t = ok(exchange()).refresh_token;
+  assert.deepEqual(refresh(db, ISS, { refresh_token: t, client_id: "c1" }, 1001 + 30 * 86400 + 1), bad);
+  assert.ok(refresh(db, ISS, { refresh_token: t, client_id: "c1" }, 1001 + 30 * 86400).ok);
+});
+
+test("unknown refresh token is invalid_grant", () => {
+  const { db } = setup();
+  assert.deepEqual(refresh(db, ISS, { refresh_token: "nope", client_id: "c1" }, 1002), bad);
+});
+
+test("codes and refresh tokens are not stored in plain text", () => {
+  const { db, code, exchange } = setup();
+  const t = ok(exchange()).refresh_token;
+  const dump = JSON.stringify([db.prepare("SELECT * FROM auth_codes").all(), db.prepare("SELECT * FROM refresh_tokens").all()]);
+  assert.ok(!dump.includes(code));
+  assert.ok(!dump.includes(t));
+});
+
+test("revokeGrant stops refresh", () => {
+  const { db, exchange } = setup();
+  const t = ok(exchange()).refresh_token;
+  const [g] = listGrants(db);
+  assert.equal(g.email, "a@example.com");
+  assert.equal(revokeGrant(db, g.id, 1002), true);
+  assert.equal(revokeGrant(db, g.id, 1003), false);
+  assert.deepEqual(refresh(db, ISS, { refresh_token: t, client_id: "c1" }, 1004), bad);
+});
+
+test("consent is recorded per email, client and resource", () => {
+  const { db } = setup();
+  assert.equal(hasConsent(db, "a@example.com", "c1", params.resource), false);
+  recordConsent(db, "a@example.com", "c1", params.resource, 1000);
+  recordConsent(db, "a@example.com", "c1", params.resource, 1001);
+  assert.equal(hasConsent(db, "a@example.com", "c1", params.resource), true);
+  assert.equal(hasConsent(db, "a@example.com", "c2", params.resource), false);
+});
+
+test("revokeClientGrants revokes grants and deletes consents for that client", () => {
+  const { db, exchange } = setup();
+  ok(exchange());
+  recordConsent(db, "a@example.com", "c1", params.resource, 1000);
+  assert.equal(revokeClientGrants(db, "c1", 1002), 1);
+  assert.equal(revokeClientGrants(db, "c1", 1003), 0);
+  assert.equal(hasConsent(db, "a@example.com", "c1", params.resource), false);
+});
