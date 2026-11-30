@@ -249,15 +249,37 @@ test("a body over 16 KB is 413", async (t) => {
   assert.equal(res.status, 413);
 });
 
+// Signs in through the email and code forms and returns the CSP of each page plus the consent page HTML.
+async function toConsent(base: string, sent: { text: string }[], q: string) {
+  const b = browser(base);
+  const emailRes = await b(`/authorize?${q}`);
+  const codeRes = await b("/login/email", post({ csrf: csrfOf(await emailRes.text()), email: "a@example.com", authz: q }));
+  const code = sent.at(-1)!.text.match(/\b\d{6}\b/)![0];
+  const loc = (await b("/login/code", post({ csrf: csrfOf(await codeRes.text()), code, authz: q }))).headers.get("location")!;
+  const consentRes = await b(loc);
+  const csp = (r: Response) => r.headers.get("content-security-policy");
+  return { b, csp: { email: csp(emailRes), code: csp(codeRes), consent: csp(consentRes) }, html: await consentRes.text() };
+}
+
+test("code and consent pages add the redirect origin to form-action; the email page does not", async (t) => {
+  const { base, sent } = await setup(t);
+  const { csp } = await toConsent(base, sent, authzParams(await register(base)).toString());
+  const self = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'";
+  assert.equal(csp.email, self);
+  assert.equal(csp.code, `${self} http://localhost:9999`);
+  assert.equal(csp.consent, `${self} http://localhost:9999`);
+});
+
+test("a request target of //host/authorize is a path, not an authority", async (t) => {
+  const { base } = await setup(t);
+  const res = await fetch(`${base}//evil/authorize?${authzParams(await register(base))}`, { redirect: "manual" });
+  assert.equal(res.status, 404);
+});
+
 test("deny on consent redirects with access_denied", async (t) => {
   const { base, sent } = await setup(t);
   const q = authzParams(await register(base)).toString();
-  const b = browser(base);
-  let html = await (await b(`/authorize?${q}`)).text();
-  html = await (await b("/login/email", post({ csrf: csrfOf(html), email: "a@example.com", authz: q }))).text();
-  const code = sent[0]!.text.match(/\b\d{6}\b/)![0];
-  const loc = (await b("/login/code", post({ csrf: csrfOf(html), code, authz: q }))).headers.get("location")!;
-  html = await (await b(loc)).text();
+  const { b, html } = await toConsent(base, sent, q);
   const res = await b("/consent", post({ csrf: csrfOf(html), authz: q, decision: "deny" }));
   assert.equal(res.status, 302);
   const cb = new URL(res.headers.get("location")!);

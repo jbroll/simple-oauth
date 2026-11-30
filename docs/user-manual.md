@@ -49,7 +49,7 @@ Then:
 3. The first time an email approves a client for a resource, a consent page names the client (its `client_name`, and the metadata document's host or "registered client"), the resource, the email, and the host it will return to. Deny redirects with `error=access_denied`.
 4. With a session and consent, the browser is redirected to `redirect_uri` with `code`, `state` and `iss` (RFC 9207, equal to `issuer`).
 
-The session cookie `sid` is `HttpOnly; Secure; SameSite=Lax`, lasts 24 hours, and holds a random ID whose SHA-256 hash is the database key. Every form carries a CSRF token tied to the session; a missing or wrong token is `403`. Pages are sent with `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` and `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self'`.
+The session cookie `sid` is `HttpOnly; Secure; SameSite=Lax`, lasts 24 hours, and holds a random ID whose SHA-256 hash is the database key. Every form carries a CSRF token tied to the session; a missing or wrong token is `403`. Pages are sent with `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` and `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self'`. The code and consent pages also list the validated `redirect_uri` origin in `form-action`, because browsers apply it to the redirects that follow a form post, and those end at the client.
 
 ## Rate limits
 

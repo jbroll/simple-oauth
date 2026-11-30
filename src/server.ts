@@ -17,16 +17,22 @@ const HTML_HEADERS = {
   "Content-Type": "text/html; charset=utf-8",
   "Cache-Control": "no-store",
   "X-Frame-Options": "DENY",
-  "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'",
   "Referrer-Policy": "no-referrer",
 };
+const CSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'";
 
 type Authz = { client: Client; redirect_uri: string; state: string | null; code_challenge: string; resource: string; scope: string };
 type Validation = { ok: Authz } | { page: string } | { redirect: string };
 
 const json = (res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}) =>
   res.writeHead(status, { "Content-Type": "application/json", ...headers }).end(JSON.stringify(body));
-const html = (res: ServerResponse, status: number, body: string) => res.writeHead(status, HTML_HEADERS).end(body);
+// Browsers apply form-action to every redirect after a form post, so pages whose submit
+// ends at the client's callback must also allow that callback's origin.
+const html = (res: ServerResponse, status: number, body: string, redirectUri?: string) =>
+  res.writeHead(status, {
+    ...HTML_HEADERS,
+    "Content-Security-Policy": redirectUri ? `${CSP} ${new URL(redirectUri).origin}` : CSP,
+  }).end(body);
 const redirect = (res: ServerResponse, status: number, location: string) => res.writeHead(status, { Location: location }).end();
 const reject = (res: ServerResponse, v: { page: string } | { redirect: string }) =>
   "page" in v ? html(res, 400, errorPage(v.page)) : redirect(res, 302, v.redirect);
@@ -97,7 +103,7 @@ export function createServer(cfg: Config, db: DatabaseSync, mailer: Mailer, log:
         resource: a.resource,
         email: session.email,
         redirectHost: new URL(a.redirect_uri).host,
-      }));
+      }), a.redirect_uri);
     }
     const code = issueAuthCode(db, {
       client_id: a.client.client_id, email: session.email, redirect_uri: a.redirect_uri,
@@ -121,6 +127,12 @@ export function createServer(cfg: Config, db: DatabaseSync, mailer: Mailer, log:
     }
     // Re-encoded so it can only ever be a query string appended to /authorize?.
     return { form, session, authz: new URLSearchParams(form.get("authz") ?? "").toString() };
+  }
+
+  // Only a redirect_uri that passes validation is added to the code page's form-action.
+  async function codeForm(res: ServerResponse, status: number, f: { session: Session; authz: string }, error?: string) {
+    const v = await validate(new URLSearchParams(f.authz));
+    html(res, status, codePage(f.session.csrf, f.authz, error), "ok" in v ? v.ok.redirect_uri : undefined);
   }
 
   async function token(req: IncomingMessage, res: ServerResponse) {
@@ -188,14 +200,14 @@ export function createServer(cfg: Config, db: DatabaseSync, mailer: Mailer, log:
         if (email && limits.emailIp.hit(clientIp(req)) && limits.emailAddress.hit(email)) {
           await startEmailLogin(db, mailer, f.session.idHash, email);
         }
-        return html(res, 200, codePage(f.session.csrf, f.authz));
+        return codeForm(res, 200, f);
       }
       case "POST /login/code": {
         const f = await formPost(req, res);
         if (!f) return;
-        if (!limits.verifyIp.hit(clientIp(req))) return html(res, 429, codePage(f.session.csrf, f.authz, "Too many attempts. Try again later."));
+        if (!limits.verifyIp.hit(clientIp(req))) return codeForm(res, 429, f, "Too many attempts. Try again later.");
         const email = verifyEmailCode(db, f.session.idHash, f.form.get("code") ?? "");
-        if (!email) return html(res, 400, codePage(f.session.csrf, f.authz, "That code is wrong or has expired."));
+        if (!email) return codeForm(res, 400, f, "That code is wrong or has expired.");
         endSession(db, f.session.idHash);
         newSession(db, res, email);
         return redirect(res, 303, `/authorize?${f.authz}`);
@@ -225,7 +237,8 @@ export function createServer(cfg: Config, db: DatabaseSync, mailer: Mailer, log:
     // Path only: query strings and bodies carry codes and tokens.
     res.on("finish", () => log(`${req.method} ${path} ${res.statusCode} ${Math.round(performance.now() - start)}`));
     try {
-      const url = new URL(req.url ?? "/", "http://localhost");
+      // Prefixing keeps a target like //host/path a path, not an authority.
+      const url = new URL(`http://localhost${req.url ?? "/"}`);
       path = url.pathname;
       await handle(req, res, url);
     } catch (e) {
