@@ -4,7 +4,7 @@
 
 - Node 24 or later. The server runs TypeScript directly and uses `node:sqlite`.
 - A reverse proxy that terminates TLS in front of it. The server listens on plain HTTP.
-- An SMTP relay to send sign-in codes in production. For local use the file mailer is enough.
+- An SMTP account to send sign-in codes in production (Purelymail). For local use the file mailer is enough.
 
 ```
 npm install
@@ -22,23 +22,28 @@ JSON file at `$SIMPLE_OAUTH_CONFIG`, default `./config.json`. [config.example.js
 | `resources` | Resource URLs tokens may be issued for, for example `https://code.rkroll.com/mcp`. A token's `aud` is one of these. Entries are compared as exact strings with the `resource` parameter clients send, so configure the exact MCP URL, with no trailing slash. |
 | `scopes` | Scopes the server grants. |
 | `trustProxy` | `true` behind a reverse proxy, so rate limits use the last `X-Forwarded-For` entry. `false` otherwise. |
-| `mail` | `{"transport":"file","from","path"}` or `{"transport":"smtp","from","host","port","secure","user"?,"pass"?}`. |
+| `mail` | `{"transport":"file","from","path"}` or `{"transport":"smtp","from","host","port","secure","user"?,"pass"?}`. For SMTP, `user` and `pass` default to the `AUTH_EMAIL` and `AUTH_PASS` environment variables. |
 
-SMTP example:
+Production uses Purelymail:
 
 ```json
 "mail": {
   "transport": "smtp",
   "from": "auth@rkroll.com",
-  "host": "smtp.example.com",
-  "port": 587,
-  "secure": false,
-  "user": "USER",
-  "pass": "PASSWORD"
+  "host": "smtp.purelymail.com",
+  "port": 465,
+  "secure": true
 }
 ```
 
-`config.json` holds the SMTP password, so keep it out of version control and readable only by the service user.
+Put the credentials in `secrets.env` next to `config.json`. `npm start` loads it with `--env-file-if-exists`.
+
+```
+AUTH_EMAIL=auth@rkroll.com
+AUTH_PASS=...
+```
+
+`from` must be an address the Purelymail account may send as. Keep `secrets.env` and `config.json` out of version control and readable only by the service user.
 
 ## Reverse proxy
 

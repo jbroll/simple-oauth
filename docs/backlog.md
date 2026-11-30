@@ -2,7 +2,6 @@
 
 ## Deployment
 
-- Choose the SMTP relay and fill in `mail` in the production config.
 - Deploy to the code.rkroll.com VPS: the server at `https://auth.rkroll.com` behind the existing reverse proxy, with `trustProxy` on.
 - Wire the real `https://code.rkroll.com/mcp` server to the kit (`simple-oauth/kit`) and add it to `resources`.
 - Test the claude.ai custom connector against the deployment.
@@ -13,7 +12,6 @@
 - DNS-rebinding hardening for the client ID metadata document fetch: pin the address that passed the check and connect to it.
 - Delete expired and used rows from `auth_codes`, `refresh_tokens`, `sessions` and `email_codes`. A cookieless `GET /authorize` creates a session row, so include sessions.
 - Cache client ID metadata documents.
-- `mail.user` and `mail.pass` are not type-checked in config.
 - Kit: JWKS fetch has no timeout, so an issuer outage surfaces as 401. The in-flight refetch promise is not shared. A trailing-slash issuer yields `//jwks.json`. Refetch throttle and TTL are untested.
 - The client ID metadata address blocklist misses NAT64 (`64:ff9b::/96`), 6to4, multicast, reserved (`240.0.0.0/4`) and `198.18.0.0/15`.
 - Registration accepts `grant_types: []` and does not cap the `redirect_uris` count or `client_name` length.

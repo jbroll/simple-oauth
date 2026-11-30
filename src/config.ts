@@ -32,8 +32,12 @@ export function loadConfig(path = process.env.SIMPLE_OAUTH_CONFIG ?? "./config.j
   check(c, { issuer: "string", host: "string", port: "integer", dbPath: "string", resources: "strings", scopes: "strings", trustProxy: "boolean" });
   const m = c.mail;
   if (m === null || typeof m !== "object") throw new Error(`config: "mail" must be an object`);
-  if (m.transport === "smtp") check(m, { from: "string", host: "string", port: "integer", secure: "boolean" }, "mail.");
-  else if (m.transport === "file") check(m, { from: "string", path: "string" }, "mail.");
+  if (m.transport === "smtp") {
+    m.user ??= process.env.AUTH_EMAIL;
+    m.pass ??= process.env.AUTH_PASS;
+    check(m, { from: "string", host: "string", port: "integer", secure: "boolean" }, "mail.");
+    if (m.user !== undefined) check(m, { user: "string", pass: "string" }, "mail.");
+  } else if (m.transport === "file") check(m, { from: "string", path: "string" }, "mail.");
   else throw new Error(`config: mail.transport must be "smtp" or "file"`);
   return { ...c, issuer: c.issuer.replace(/\/$/, "") };
 }

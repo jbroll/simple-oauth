@@ -17,7 +17,7 @@
   },
   "scripts": {
     "admin": "node src/admin.ts",
-    "start": "node src/main.ts",
+    "start": "node --env-file-if-exists=secrets.env src/main.ts",
     "test": "node --disable-warning=ExperimentalWarning --test",
     "typecheck": "tsc --noEmit"
   },

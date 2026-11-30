@@ -26,6 +26,23 @@ test("throws on an unknown mail transport", () => {
   assert.throws(() => load({ mail: { transport: "carrier-pigeon", from: "a@b.c" } }), /config: mail.transport/);
 });
 
+const smtp = { transport: "smtp", from: "a@b.c", host: "h", port: 465, secure: true };
+
+test("smtp credentials fall back to AUTH_EMAIL and AUTH_PASS", (t) => {
+  t.after(() => {
+    delete process.env.AUTH_EMAIL;
+    delete process.env.AUTH_PASS;
+  });
+  process.env.AUTH_EMAIL = "env@b.c";
+  process.env.AUTH_PASS = "envpass";
+  assert.deepEqual(load({ mail: smtp }).mail, { ...smtp, user: "env@b.c", pass: "envpass" });
+  assert.deepEqual(load({ mail: { ...smtp, user: "cfg@b.c", pass: "p" } }).mail, { ...smtp, user: "cfg@b.c", pass: "p" });
+});
+
+test("throws on an smtp user without a password", () => {
+  assert.throws(() => load({ mail: { ...smtp, user: "u" } }), /config: "mail.pass"/);
+});
+
 test("throws on wrong types", () => {
   assert.throws(() => load({ issuer: null }), /config:/);
   assert.throws(() => load({ port: "8080" }), /config:/);
