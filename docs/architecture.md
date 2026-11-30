@@ -29,4 +29,12 @@ One Node process, one SQLite file, no build step. Each module in `src/` is a set
 
 Codes, refresh tokens and session IDs are stored and looked up by an indexed SHA-256 hash, so raw secrets are never compared or stored.
 
+## Why the kit is plain JavaScript
+
+Node does not strip types from files under `node_modules`, so a resource server that installs the kit as a dependency could not run a `.ts` file. The kit is `.js` with a hand-written `.d.ts`, and uses only `node:crypto` and `fetch` so it adds no dependencies. `examples/stub-mcp.ts` imports it the same way a real resource server would.
+
+## Why loopback redirect ports are ignored
+
+Native clients such as Claude Code listen on a random free port for the redirect, so they cannot register the port ahead of time. RFC 8252 says the authorization server must accept any port for loopback `http` redirects, so for `localhost`, `127.0.0.1` and `[::1]` the port is left out of the comparison. Every other URI must match exactly.
+
 Rate limits live in memory, which suits the single-node scope; they reset on restart.

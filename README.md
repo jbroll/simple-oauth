@@ -8,7 +8,10 @@ Install:
 npm install
 ```
 
+- [Quickstart](docs/quickstart.md)
+- [Install and configuration](docs/install.md)
 - [User manual](docs/user-manual.md)
 - [Architecture](docs/architecture.md)
 - [Development](docs/development.md)
+- [Backlog](docs/backlog.md)
 - Design and requirements: [SPEC.md](SPEC.md)

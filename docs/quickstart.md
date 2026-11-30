@@ -1,0 +1,57 @@
+# Quickstart
+
+Run the server and the stub MCP server locally and connect Claude Code to it. Needs Node 24.
+
+## 1. Install and configure
+
+```
+npm install
+cp config.example.json config.json
+```
+
+Edit `config.json` for local use:
+
+```json
+{
+  "issuer": "http://127.0.0.1:9000",
+  "host": "127.0.0.1",
+  "port": 9000,
+  "dbPath": "./data/oauth.db",
+  "resources": ["http://127.0.0.1:9100/mcp"],
+  "scopes": ["mcp"],
+  "trustProxy": false,
+  "mail": { "transport": "file", "from": "auth@example.com", "path": "./data/outbox.txt" }
+}
+```
+
+The file mailer appends each sign-in code to `data/outbox.txt` instead of sending mail.
+
+## 2. Allow a user and start the server
+
+```
+npm run admin -- users add you@example.com
+npm start
+```
+
+## 3. Start the stub MCP server
+
+In another terminal:
+
+```
+ISSUER=http://127.0.0.1:9000 RESOURCE=http://127.0.0.1:9100/mcp PORT=9100 node examples/stub-mcp.ts
+```
+
+Without a token it answers `401` and points at its metadata:
+
+```
+curl -si -X POST http://127.0.0.1:9100/mcp
+curl -s http://127.0.0.1:9100/.well-known/oauth-protected-resource/mcp
+```
+
+## 4. Connect Claude Code
+
+```
+claude mcp add --transport http stub http://127.0.0.1:9100/mcp
+```
+
+In Claude Code, run `/mcp` and authenticate `stub`. The browser opens the sign-in page. Enter `you@example.com`, read the 6-digit code from `data/outbox.txt`, enter it, and approve the consent page. The stub's `whoami` tool then returns your email and the client ID.
