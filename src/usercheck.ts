@@ -25,7 +25,10 @@ const fail = (reason: string): never => {
 
 async function ask(url: string, jwt: string, fetchImpl: typeof fetch, signal: AbortSignal): Promise<CheckResult> {
   const res = await fetchImpl(url, { headers: { Authorization: `Bearer ${jwt}` }, redirect: "error", signal });
-  if (res.status !== 200) fail("http-status");
+  if (res.status !== 200) {
+    await res.body?.cancel();
+    fail("http-status");
+  }
   const text = (await readCapped(res, MAX_BYTES)) ?? fail("too-large");
   let allowed: unknown;
   try {
@@ -40,12 +43,11 @@ async function ask(url: string, jwt: string, fetchImpl: typeof fetch, signal: Ab
 const REASONS = new Set(["http-status", "too-large", "bad-json", "bad-answer"]);
 
 export const createUserCheck = (db: DatabaseSync, issuer: string, fetchImpl: typeof fetch = fetch, timeoutMs = 5000): UserCheck =>
-  (email, resource) => {
-    const url = userCheckUrl(resource);
-    return withTimeout((signal) => ask(url, signUserCheck(db, issuer, resource, email), fetchImpl, signal), timeoutMs).catch((err) => {
-      const msg = err instanceof Error ? err.message : "";
-      const reason = REASONS.has(msg) ? msg : err instanceof Error && err.name === "TimeoutError" ? "timeout" : "fetch-error";
-      console.error(`user check failed host=${new URL(url).host} reason=${reason}`);
-      return "error" as const;
-    });
-  };
+  (email, resource) =>
+    withTimeout((signal) => ask(userCheckUrl(resource), signUserCheck(db, issuer, resource, email), fetchImpl, signal), timeoutMs)
+      .catch((err) => {
+        const msg = err instanceof Error ? err.message : "";
+        const reason = REASONS.has(msg) ? msg : err instanceof Error && err.name === "TimeoutError" ? "timeout" : "fetch-error";
+        console.error(`user check failed host=${URL.parse(resource)?.host ?? "-"} reason=${reason}`);
+        return "error" as const;
+      });

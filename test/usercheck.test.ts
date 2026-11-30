@@ -64,6 +64,35 @@ test("sends GET to the check URL with a bearer JWT and refuses redirects", async
   assert.deepEqual({ iss: p.iss, aud: p.aud, sub: p.sub, ttl: p.exp - p.iat }, { iss: ISS, aud: RESOURCE, sub: EMAIL, ttl: 60 });
 });
 
+test("a signing failure is an error result, and the timeout never rejects unhandled", async (t) => {
+  const logs = captureErrors(t);
+  const unhandled: unknown[] = [];
+  const onUnhandled = (e: unknown) => unhandled.push(e);
+  process.on("unhandledRejection", onUnhandled);
+  t.after(() => process.off("unhandledRejection", onUnhandled));
+  const db = newDb();
+  db.close();
+  const fake = (async () => new Response('{"allowed":true}')) as typeof fetch;
+  assert.equal(await createUserCheck(db, ISS, fake, 20)(EMAIL, RESOURCE), "error");
+  await new Promise((r) => setTimeout(r, 60));
+  assert.deepEqual(unhandled, []);
+  assert.deepEqual(logs, ["user check failed host=code.rkroll.com reason=fetch-error"]);
+});
+
+test("a non-200 answer has its body cancelled", async () => {
+  let cancelled = false;
+  const body = new ReadableStream({ cancel: () => { cancelled = true; } });
+  const fake = (async () => new Response(body, { status: 500 })) as typeof fetch;
+  const orig = console.error;
+  console.error = () => {};
+  try {
+    assert.equal(await createUserCheck(newDb(), ISS, fake)(EMAIL, RESOURCE), "error");
+  } finally {
+    console.error = orig;
+  }
+  assert.equal(cancelled, true);
+});
+
 test("maps each app response to allowed, denied or error and logs no email", async (t) => {
   const logs = captureErrors(t);
   const db = newDb();

@@ -119,8 +119,16 @@ test("userCheckHandler answers allowed for a listed email and false for others",
   for (const [sub, allowed] of [["a@rkroll.com", true], ["z@rkroll.com", false]] as const) {
     const res = await ask(`Bearer ${signUserCheck(db, issuer, resource, sub)}`);
     assert.equal(res.status, 200);
+    assert.equal(res.headers.get("cache-control"), "no-store");
     assert.deepEqual(await res.json(), { allowed });
   }
+});
+
+test("userCheckHandler answers 405 to methods other than GET", async () => {
+  const auth = `Bearer ${signUserCheck(db, issuer, resource, "a@rkroll.com")}`;
+  const res = await fetch(userCheckUrl(resource), { method: "POST", headers: { Authorization: auth } });
+  assert.equal(res.status, 405);
+  assert.equal(res.headers.get("allow"), "GET");
 });
 
 test("userCheckHandler rejects an access token, wrong aud, wrong iss, expired and a missing header", async () => {

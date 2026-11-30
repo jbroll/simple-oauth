@@ -269,6 +269,19 @@ test("a signed-in user the second app denies is sent back with access_denied", a
   assert.equal(cb.searchParams.get("state"), "xyz");
 });
 
+test("an app that denies after consent gets access_denied and no code is issued", async (t) => {
+  const { base, db, sent, app } = await setup(t);
+  const q = authzParams(await register(base)).toString();
+  const { b, html } = await toConsent(base, sent, q);
+  assert.equal((await b("/consent", post({ csrf: csrfOf(html), authz: q, decision: "approve" }))).status, 303);
+  app.answer = () => "denied";
+  const cb = new URL((await b(`/authorize?${q}`)).headers.get("location")!);
+  assert.equal(cb.searchParams.get("error"), "access_denied");
+  assert.equal(cb.searchParams.get("state"), "xyz");
+  assert.equal(cb.searchParams.get("code"), null);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM auth_codes").get()!.n, 0);
+});
+
 // Signs in, consents, and exchanges the code; returns the refresh token.
 async function tokens(base: string, sent: { text: string }[]) {
   const clientId = await register(base);

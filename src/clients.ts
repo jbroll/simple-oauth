@@ -141,11 +141,12 @@ const fetchMetadata = async (clientId: string, fetchImpl: typeof fetch, lookup: 
   return { client_id: clientId, client_name, redirect_uris: doc.redirect_uris, metadataHost: u.host };
 };
 
-// Races the abort too, so a fetch that ignores its signal still gives up.
+// Races the abort too, so a fetch that ignores its signal still gives up. `run` starts inside
+// the chain so a synchronous throw becomes a rejection and `aborted` always has a handler.
 export const withTimeout = <T>(run: (signal: AbortSignal) => Promise<T>, ms: number): Promise<T> => {
   const signal = AbortSignal.timeout(ms);
   const aborted = new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
-  return Promise.race([run(signal), aborted]);
+  return Promise.race([Promise.resolve().then(() => run(signal)), aborted]);
 };
 
 const REASONS = new Set(["dns", "blocked-address", "http-status", "too-large", "bad-json", "invalid-document", "bad-url"]);

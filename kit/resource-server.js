@@ -66,16 +66,20 @@ export function userCheckHandler({ resource, issuer, isAllowed }) {
   const path = new URL(userCheckUrl(resource)).pathname;
   return (req, res) => {
     if (new URL(req.url ?? "/", "http://x").pathname !== path) return false;
+    if (req.method !== "GET") {
+      res.writeHead(405, { Allow: "GET" }).end();
+      return true;
+    }
     (async () => {
       let claims;
       try {
         claims = await verifyJwt(bearer(req) ?? "", "user-check+jwt", resource, issuer);
       } catch {
-        res.writeHead(401).end();
+        res.writeHead(401, { "Cache-Control": "no-store" }).end();
         return;
       }
       const allowed = (await isAllowed(claims.sub)) === true;
-      res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ allowed }));
+      res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" }).end(JSON.stringify({ allowed }));
     })().catch(() => res.writeHead(500).end());
     return true;
   };
