@@ -1,0 +1,287 @@
+import { test, type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { AddressInfo } from "node:net";
+import type { Config } from "../src/config.ts";
+import { openDb } from "../src/db.ts";
+import { pkceS256, randomToken } from "../src/crypto.ts";
+import { createServer } from "../src/server.ts";
+import { verifyAccessToken } from "../kit/resource-server.js";
+
+const RESOURCE = "https://code.rkroll.com/mcp";
+const REDIRECT = "http://localhost:9999/cb";
+const VERIFIER = randomToken(48);
+
+async function setup(t: TestContext) {
+  const db = openDb(join(mkdtempSync(join(tmpdir(), "so-")), "db.sqlite"));
+  db.prepare("INSERT INTO users (email, created_at) VALUES (?, ?)").run("a@example.com", 0);
+  const sent: { to: string; text: string }[] = [];
+  const logs: string[] = [];
+  const cfg: Config = {
+    issuer: "", host: "127.0.0.1", port: 0, dbPath: "", resources: [RESOURCE], scopes: ["mcp"], trustProxy: false,
+    mail: { transport: "file", from: "x@example.com", path: "unused" },
+  };
+  const server = createServer(cfg, db, async (to, _subject, text) => { sent.push({ to, text }); }, (l) => logs.push(l));
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  cfg.issuer = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  return { base: cfg.issuer, db, sent, logs };
+}
+
+// Node fetch has no cookie jar; this one keeps `sid` and sends it even over http, ignoring `Secure`.
+const browser = (base: string) => {
+  let sid = "";
+  return async (path: string, init: RequestInit = {}) => {
+    const headers = new Headers(init.headers);
+    if (sid) headers.set("cookie", `sid=${sid}`);
+    const res = await fetch(base + path, { ...init, headers, redirect: "manual" });
+    for (const c of res.headers.getSetCookie()) {
+      const m = /^sid=([^;]*)/.exec(c);
+      if (m) sid = m[1]!;
+    }
+    return res;
+  };
+};
+
+const post = (fields: Record<string, string>): RequestInit => ({ method: "POST", body: new URLSearchParams(fields) });
+const csrfOf = (html: string) => /name="csrf" value="([^"]+)"/.exec(html)![1]!;
+
+async function register(base: string): Promise<string> {
+  const res = await fetch(`${base}/register`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ client_name: "Test App", redirect_uris: [REDIRECT] }),
+  });
+  assert.equal(res.status, 201);
+  return ((await res.json()) as { client_id: string }).client_id;
+}
+
+const authzParams = (clientId: string) => new URLSearchParams({
+  response_type: "code", client_id: clientId, redirect_uri: REDIRECT, code_challenge: pkceS256(VERIFIER),
+  code_challenge_method: "S256", resource: RESOURCE, state: "xyz",
+});
+
+const token = (base: string, fields: Record<string, string>) => fetch(`${base}/token`, post(fields));
+
+test("discovery is served at both paths with every field", async (t) => {
+  const { base } = await setup(t);
+  const a = await (await fetch(`${base}/.well-known/oauth-authorization-server`)).json();
+  const b = await (await fetch(`${base}/.well-known/openid-configuration`)).json();
+  assert.deepEqual(a, b);
+  assert.deepEqual(a, {
+    issuer: base,
+    authorization_endpoint: `${base}/authorize`,
+    token_endpoint: `${base}/token`,
+    registration_endpoint: `${base}/register`,
+    jwks_uri: `${base}/jwks.json`,
+    response_types_supported: ["code"],
+    grant_types_supported: ["authorization_code", "refresh_token"],
+    code_challenge_methods_supported: ["S256"],
+    token_endpoint_auth_methods_supported: ["none"],
+    client_id_metadata_document_supported: true,
+    scopes_supported: ["mcp"],
+  });
+});
+
+test("full flow: sign in, consent, code, tokens, refresh, then a second authorize skips both", async (t) => {
+  const { base, sent, logs } = await setup(t);
+  const clientId = await register(base);
+  const q = authzParams(clientId).toString();
+  const b = browser(base);
+
+  let res = await b(`/authorize?${q}`);
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("x-frame-options"), "DENY");
+  assert.equal(res.headers.get("content-security-policy"), "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'");
+  assert.equal(res.headers.get("referrer-policy"), "no-referrer");
+  assert.match(res.headers.get("set-cookie")!, /^sid=[^;]+; HttpOnly; Secure; SameSite=Lax; Path=\/; Max-Age=86400$/);
+  let html = await res.text();
+  assert.match(html, /action="\/login\/email"/);
+
+  res = await b("/login/email", post({ csrf: csrfOf(html), email: "a@example.com", authz: q }));
+  assert.equal(res.status, 200);
+  html = await res.text();
+  assert.match(html, /action="\/login\/code"/);
+  assert.equal(sent.length, 1);
+  const emailCode = sent[0]!.text.match(/\b\d{6}\b/)![0];
+
+  const anonCsrf = csrfOf(html);
+  res = await b("/login/code", post({ csrf: anonCsrf, code: emailCode, authz: q }));
+  assert.equal(res.status, 303);
+  assert.equal(res.headers.get("location"), `/authorize?${q}`);
+
+  res = await b(res.headers.get("location")!);
+  assert.equal(res.status, 200);
+  html = await res.text();
+  assert.notEqual(csrfOf(html), anonCsrf);
+  assert.match(html, /Test App \(registered client\) wants to access https:\/\/code\.rkroll\.com\/mcp as a@example\.com\. It will return to localhost:9999\./);
+
+  res = await b("/consent", post({ csrf: csrfOf(html), authz: q, decision: "approve" }));
+  assert.equal(res.status, 303);
+  res = await b(res.headers.get("location")!);
+  assert.equal(res.status, 302);
+  const cb = new URL(res.headers.get("location")!);
+  assert.equal(cb.origin + cb.pathname, REDIRECT);
+  assert.equal(cb.searchParams.get("state"), "xyz");
+  assert.equal(cb.searchParams.get("iss"), base);
+  const code = cb.searchParams.get("code")!;
+
+  res = await token(base, { grant_type: "authorization_code", code, client_id: clientId, redirect_uri: REDIRECT, code_verifier: VERIFIER });
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("cache-control"), "no-store");
+  const tokens = (await res.json()) as { access_token: string; refresh_token: string };
+  const claims = await verifyAccessToken(tokens.access_token, RESOURCE, base);
+  assert.equal(claims.sub, "a@example.com");
+  assert.equal(claims.client_id, clientId);
+  assert.equal(claims.scope, "mcp");
+
+  res = await token(base, { grant_type: "refresh_token", refresh_token: tokens.refresh_token, client_id: clientId });
+  assert.equal(res.status, 200);
+  const refreshed = (await res.json()) as { access_token: string; refresh_token: string };
+  assert.notEqual(refreshed.refresh_token, tokens.refresh_token);
+
+  res = await b(`/authorize?${q}`);
+  assert.equal(res.status, 302);
+  const code2 = new URL(res.headers.get("location")!).searchParams.get("code")!;
+  assert.ok(code2);
+
+  assert.ok(logs.length > 0);
+  for (const secret of [emailCode, code, code2, tokens.access_token, tokens.refresh_token, refreshed.access_token, refreshed.refresh_token]) {
+    assert.ok(!logs.some((l) => l.includes(secret)), "secret in log");
+  }
+  assert.ok(!logs.some((l) => l.includes("?")), "query string in log");
+});
+
+test("unknown client_id is a 400 page, never a redirect", async (t) => {
+  const { base } = await setup(t);
+  const res = await fetch(`${base}/authorize?${authzParams("nope")}`, { redirect: "manual" });
+  assert.equal(res.status, 400);
+  assert.equal(res.headers.get("location"), null);
+  assert.match(res.headers.get("content-type")!, /text\/html/);
+});
+
+test("unregistered redirect_uri is a 400 page, never a redirect", async (t) => {
+  const { base } = await setup(t);
+  const p = authzParams(await register(base));
+  p.set("redirect_uri", "https://evil.example/cb");
+  const res = await fetch(`${base}/authorize?${p}`, { redirect: "manual" });
+  assert.equal(res.status, 400);
+  assert.equal(res.headers.get("location"), null);
+});
+
+test("missing resource redirects with invalid_target", async (t) => {
+  const { base } = await setup(t);
+  const p = authzParams(await register(base));
+  p.delete("resource");
+  const res = await fetch(`${base}/authorize?${p}`, { redirect: "manual" });
+  assert.equal(res.status, 302);
+  const loc = new URL(res.headers.get("location")!);
+  assert.equal(loc.searchParams.get("error"), "invalid_target");
+  assert.equal(loc.searchParams.get("state"), "xyz");
+});
+
+test("code_challenge_method=plain redirects with invalid_request", async (t) => {
+  const { base } = await setup(t);
+  const p = authzParams(await register(base));
+  p.set("code_challenge_method", "plain");
+  const res = await fetch(`${base}/authorize?${p}`, { redirect: "manual" });
+  assert.equal(res.status, 302);
+  assert.equal(new URL(res.headers.get("location")!).searchParams.get("error"), "invalid_request");
+});
+
+test("unknown scope redirects with invalid_scope", async (t) => {
+  const { base } = await setup(t);
+  const p = authzParams(await register(base));
+  p.set("scope", "mcp admin");
+  const res = await fetch(`${base}/authorize?${p}`, { redirect: "manual" });
+  assert.equal(new URL(res.headers.get("location")!).searchParams.get("error"), "invalid_scope");
+});
+
+test("/login/email without a CSRF token or with another session's is 403", async (t) => {
+  const { base, sent } = await setup(t);
+  const q = authzParams(await register(base)).toString();
+  const a = browser(base);
+  const other = browser(base);
+  await a(`/authorize?${q}`);
+  const otherCsrf = csrfOf(await (await other(`/authorize?${q}`)).text());
+  assert.equal((await a("/login/email", post({ email: "a@example.com", authz: q }))).status, 403);
+  assert.equal((await a("/login/email", post({ csrf: otherCsrf, email: "a@example.com", authz: q }))).status, 403);
+  assert.equal(sent.length, 0);
+});
+
+test("a non-allowlisted email gets the same response as an allowlisted one, and no mail", async (t) => {
+  const { base, sent } = await setup(t);
+  const q = authzParams(await register(base)).toString();
+  const submit = async (email: string) => {
+    const b = browser(base);
+    const csrf = csrfOf(await (await b(`/authorize?${q}`)).text());
+    const res = await b("/login/email", post({ csrf, email, authz: q }));
+    return { status: res.status, html: (await res.text()).replace(csrf, "") };
+  };
+  const known = await submit("a@example.com");
+  const unknown = await submit("z@example.com");
+  assert.deepEqual(unknown, known);
+  assert.deepEqual(sent.map((m) => m.to), ["a@example.com"]);
+});
+
+test("/token with a JSON body is invalid_request", async (t) => {
+  const { base } = await setup(t);
+  const res = await fetch(`${base}/token`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ grant_type: "refresh_token" }),
+  });
+  assert.equal(res.status, 400);
+  assert.equal(res.headers.get("cache-control"), "no-store");
+  assert.deepEqual(await res.json(), { error: "invalid_request" });
+});
+
+test("/token with an unknown grant_type is unsupported_grant_type", async (t) => {
+  const { base } = await setup(t);
+  const res = await token(base, { grant_type: "password" });
+  assert.equal(res.status, 400);
+  assert.deepEqual(await res.json(), { error: "unsupported_grant_type" });
+});
+
+test("a body over 16 KB is 413", async (t) => {
+  const { base } = await setup(t);
+  const res = await token(base, { grant_type: "x".repeat(17_000) });
+  assert.equal(res.status, 413);
+});
+
+test("deny on consent redirects with access_denied", async (t) => {
+  const { base, sent } = await setup(t);
+  const q = authzParams(await register(base)).toString();
+  const b = browser(base);
+  let html = await (await b(`/authorize?${q}`)).text();
+  html = await (await b("/login/email", post({ csrf: csrfOf(html), email: "a@example.com", authz: q }))).text();
+  const code = sent[0]!.text.match(/\b\d{6}\b/)![0];
+  const loc = (await b("/login/code", post({ csrf: csrfOf(html), code, authz: q }))).headers.get("location")!;
+  html = await (await b(loc)).text();
+  const res = await b("/consent", post({ csrf: csrfOf(html), authz: q, decision: "deny" }));
+  assert.equal(res.status, 302);
+  const cb = new URL(res.headers.get("location")!);
+  assert.equal(cb.origin + cb.pathname, REDIRECT);
+  assert.equal(cb.searchParams.get("error"), "access_denied");
+  assert.equal(cb.searchParams.get("state"), "xyz");
+});
+
+test("an unexpected throw is a generic 500 and a log line without the query", async (t) => {
+  const { base, db, logs } = await setup(t);
+  db.close();
+  const res = await fetch(`${base}/jwks.json?secret=1`);
+  assert.equal(res.status, 500);
+  assert.equal(await res.text(), "Internal server error");
+  assert.deepEqual(logs.map((l) => l.replace(/ \d+$/, "")), ["error GET /jwks.json Error", "GET /jwks.json 500"]);
+});
+
+test("a wrong email code shows the code form with an error", async (t) => {
+  const { base } = await setup(t);
+  const q = authzParams(await register(base)).toString();
+  const b = browser(base);
+  let html = await (await b(`/authorize?${q}`)).text();
+  html = await (await b("/login/email", post({ csrf: csrfOf(html), email: "a@example.com", authz: q }))).text();
+  const res = await b("/login/code", post({ csrf: csrfOf(html), code: "abcdef", authz: q }));
+  assert.equal(res.status, 400);
+  assert.match(await res.text(), /action="\/login\/code"/);
+});

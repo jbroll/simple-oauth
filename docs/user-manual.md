@@ -1,5 +1,68 @@
 # User manual
 
+## Running
+
+```
+npm start
+```
+
+Reads the config (`$SIMPLE_OAUTH_CONFIG`, default `./config.json`), opens the database, creates the first signing key if there is none, and listens on `host:port`. Run it behind a reverse proxy that terminates TLS; set `trustProxy` to `true` there so rate limits use the last `X-Forwarded-For` entry instead of the proxy's address.
+
+Each request logs one line, `method path status ms`. The path never includes the query string, and bodies, codes and tokens are never logged. An unexpected error returns `500` with a generic body and logs the method, path and error class only.
+
+## Endpoints
+
+All paths are relative to `issuer`.
+
+| Method and path | Purpose |
+| --- | --- |
+| `GET /.well-known/oauth-authorization-server` | Server metadata (RFC 8414) |
+| `GET /.well-known/openid-configuration` | Same document |
+| `GET /jwks.json` | Public signing keys |
+| `POST /register` | Dynamic client registration (RFC 7591), `application/json` only |
+| `GET /authorize` | Start of the browser sign-in flow |
+| `POST /login/email`, `POST /login/code`, `POST /consent` | Forms posted by the sign-in pages |
+| `POST /token` | Code exchange and refresh, `application/x-www-form-urlencoded` only |
+
+The metadata document holds `issuer`, `authorization_endpoint`, `token_endpoint`, `registration_endpoint`, `jwks_uri`, `response_types_supported` `["code"]`, `grant_types_supported` `["authorization_code","refresh_token"]`, `code_challenge_methods_supported` `["S256"]`, `token_endpoint_auth_methods_supported` `["none"]`, `client_id_metadata_document_supported` `true`, and `scopes_supported` from the config.
+
+Request bodies over 16 KB get `413`.
+
+`/token` answers with `Cache-Control: no-store`. A body that is not form-encoded is `400` `invalid_request`; a `grant_type` other than `authorization_code` or `refresh_token` is `400` `unsupported_grant_type`. `/register` with a body that is not JSON is `400` `invalid_client_metadata`.
+
+## Sign-in flow
+
+`GET /authorize` takes `response_type=code`, `client_id`, `redirect_uri`, `code_challenge`, `code_challenge_method=S256`, `resource`, and optionally `scope` and `state`. It checks, in order:
+
+1. `client_id` resolves to a registered client or a client ID metadata document.
+2. `redirect_uri` matches one of the client's URIs.
+3. `response_type` is `code`, `code_challenge` is present, and the method is `S256`.
+4. `resource` is one of the configured `resources`.
+5. `scope` is a space-separated subset of the configured `scopes`. Without it, all configured scopes are granted.
+
+If check 1 or 2 fails, the browser gets a `400` error page and is never redirected. If check 3, 4 or 5 fails, it is redirected to `redirect_uri` with `error` set to `invalid_request`, `invalid_target` or `invalid_scope`, plus `state` and `iss`.
+
+Then:
+
+1. Without a signed-in session, the browser gets an email form. Submitting it shows a code form. The page is the same whether or not the address is on the allowlist, and only allowlisted addresses receive a code. Codes have 6 digits, last 10 minutes, and allow 5 attempts.
+2. A correct code ends the anonymous session and starts a new signed-in one, then returns to `/authorize`.
+3. The first time an email approves a client for a resource, a consent page names the client (its `client_name`, and the metadata document's host or "registered client"), the resource, the email, and the host it will return to. Deny redirects with `error=access_denied`.
+4. With a session and consent, the browser is redirected to `redirect_uri` with `code`, `state` and `iss` (RFC 9207, equal to `issuer`).
+
+The session cookie `sid` is `HttpOnly; Secure; SameSite=Lax`, lasts 24 hours, and holds a random ID whose SHA-256 hash is the database key. Every form carries a CSRF token tied to the session; a missing or wrong token is `403`. Pages are sent with `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` and `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self'`.
+
+## Rate limits
+
+Counted in memory, per hour, reset on restart:
+
+| Action | Limit |
+| --- | --- |
+| Sending a sign-in code | 5 per email address, 20 per IP |
+| Checking a sign-in code | 30 per IP |
+| `POST /register` | 20 per IP |
+
+Over the send limit the code form is shown as usual but no mail is sent. Over the check limit the code form shows an error with status `429`. Over the register limit the response is `429` `too_many_requests`.
+
 ## Clients
 
 All clients are public: no client secret, `token_endpoint_auth_method` `none`.

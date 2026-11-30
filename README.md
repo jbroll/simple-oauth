@@ -9,5 +9,6 @@ npm install
 ```
 
 - [User manual](docs/user-manual.md)
+- [Architecture](docs/architecture.md)
 - [Development](docs/development.md)
 - Design and requirements: [SPEC.md](SPEC.md)
