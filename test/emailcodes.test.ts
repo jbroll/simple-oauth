@@ -60,6 +60,7 @@ test("five wrong codes burn the row, even for the right code", async () => {
   const wrong = code === "000000" ? "111111" : "000000";
   for (let i = 0; i < 4; i++) assert.equal(verifyEmailCode(db, "s1", wrong, 1001), null);
   assert.equal(verifyEmailCode(db, "s1", "abc", 1001), null);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM email_codes").get()!.n, 0);
   assert.equal(verifyEmailCode(db, "s1", code, 1002), null);
 });
 
@@ -84,6 +85,7 @@ test("mail failure is swallowed and does not log the code", async () => {
   console.error = (...a: unknown[]) => { logged.push(a.join(" ")); };
   try {
     await startEmailLogin(db, async () => { throw new Error("boom"); }, "s1", "a@example.com", 1000);
+    await new Promise((r) => setImmediate(r));
   } finally {
     console.error = orig;
   }

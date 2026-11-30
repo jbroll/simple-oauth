@@ -16,11 +16,9 @@ export async function startEmailLogin(
   const code = String(randomInt(0, 1e6)).padStart(6, "0");
   db.prepare("INSERT OR REPLACE INTO email_codes (session_hash, email, code_hash, expires_at, attempts) VALUES (?, ?, ?, ?, 0)")
     .run(sessionHash, email, hashCode(sessionHash, code), at + CODE_TTL);
-  try {
-    await mailer(email, "Your sign-in code", `Your sign-in code is ${code}. It expires in 10 minutes.`);
-  } catch {
-    console.error(`mail send failed for domain ${email.split("@")[1]}`);
-  }
+  // Not awaited: waiting on the send would make allowlisted addresses slower than unknown ones.
+  void mailer(email, "Your sign-in code", `Your sign-in code is ${code}. It expires in 10 minutes.`)
+    .catch(() => console.error(`mail send failed for domain ${email.split("@")[1]}`));
 }
 
 export function verifyEmailCode(db: DatabaseSync, sessionHash: string, code: string, at = now()): string | null {
