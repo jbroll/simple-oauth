@@ -21,7 +21,10 @@ All paths are relative to `issuer`.
 | `GET /jwks.json` | Public signing keys |
 | `POST /register` | Dynamic client registration (RFC 7591), `application/json` only |
 | `GET /authorize` | Start of the browser sign-in flow |
-| `POST /login/email`, `POST /login/code`, `POST /consent` | Forms posted by the sign-in pages |
+| `POST /login/email`, `POST /login/code`, `POST /login/complete`, `POST /consent` | Forms posted by the sign-in pages |
+| `GET /login/link?t=`, `POST /login/link` | The emailed sign-in link and its confirm form |
+| `GET /login/wait` | Long poll used by the waiting page |
+| `GET /login.js` | The waiting page's script |
 | `POST /token` | Code exchange and refresh, `application/x-www-form-urlencoded` only |
 
 The metadata document holds `issuer`, `authorization_endpoint`, `token_endpoint`, `registration_endpoint`, `jwks_uri`, `response_types_supported` `["code"]`, `grant_types_supported` `["authorization_code","refresh_token"]`, `code_challenge_methods_supported` `["S256"]`, `authorization_response_iss_parameter_supported` `true`, `token_endpoint_auth_methods_supported` `["none"]`, `client_id_metadata_document_supported` `true`, and `scopes_supported` from the config.
@@ -44,13 +47,24 @@ If check 1 or 2 fails, the browser gets a `400` error page and is never redirect
 
 Then:
 
-1. Without a signed-in session, the browser gets an email form. Submitting it shows a code form. The page is the same whether or not the app allows the address, and is sent before the app is asked. Only addresses the app allows receive a code (see [User check](#user-check)). Codes have 6 digits, last 10 minutes, and allow 5 attempts.
-2. A correct code ends the anonymous session and starts a new signed-in one, then returns to `/authorize`.
+1. Without a signed-in session, the browser gets an email form. Submitting it shows the waiting page ("Check your email"). The page is the same whether or not the app allows the address, and is sent before the app is asked. Only addresses the app allows receive an email (see [User check](#user-check)). See [Email sign-in](#email-sign-in).
+2. Approving the link or entering the correct code ends the anonymous session and starts a new signed-in one, then returns to `/authorize`.
 3. With a signed-in session, the app is asked whether the email may use it. If it says no or does not answer, the browser is redirected to `redirect_uri` with `error=access_denied`, `state` and `iss`. This covers a session started for a different app.
 4. The first time an email approves a client for a resource, a consent page names the client (its `client_name`, and the metadata document's host or "registered client"), the resource, the email, and the host it will return to. Deny redirects with `error=access_denied`.
 5. With a session and consent, the browser is redirected to `redirect_uri` with `code`, `state` and `iss` (RFC 9207, equal to `issuer`).
 
-The session cookie `sid` is `HttpOnly; Secure; SameSite=Lax`, lasts 24 hours, and holds a random ID whose SHA-256 hash is the database key. Every form carries a CSRF token tied to the session; a missing or wrong token is `403`. Pages are sent with `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` and `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self'`. The code and consent pages also list the validated `redirect_uri` origin in `form-action`, because browsers apply it to the redirects that follow a form post, and those end at the client.
+The session cookie `sid` is `HttpOnly; Secure; SameSite=Lax`, lasts 24 hours, and holds a random ID whose SHA-256 hash is the database key. Every form carries a CSRF token tied to the session; a missing or wrong token is `403`. The link confirm form is the exception: it carries the link token instead, because it may be opened in a browser with no session. Pages are sent with `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` and `Content-Security-Policy: default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; form-action 'self'`. No page has inline script. The waiting and consent pages also list the validated `redirect_uri` origin in `form-action`, because browsers apply it to the redirects that follow a form post, and those end at the client.
+
+## Email sign-in
+
+One email per attempt, with the subject "Sign in to <resource host>", holds a sign-in link and a 6-digit code. Either one signs in the browser that asked. The link works from any device.
+
+- The request belongs to the browser session that submitted the email. Submitting again from the same session replaces it, and the old link and code stop working.
+- The link is `<issuer>/login/link?t=<token>` with a 32-byte random token. The link and code are stored only as SHA-256 hashes, last 10 minutes, and are single use. Using either one uses up both.
+- `GET /login/link` changes nothing, so mail scanners that prefetch links cannot approve a sign-in. It shows a confirm page naming the client, the resource, and the IP address and browser that asked. Its Sign in button posts the token to `POST /login/link`, which approves the request and says "Signed in. Go back to the window where you started." An expired, used or unknown link shows a page saying the link is no longer valid.
+- The waiting page shows the code form and a Continue button. `/login.js` long-polls `GET /login/wait`, which answers `{"status":"approved"|"pending"|"gone"}` with `Cache-Control: no-store`. It answers at once unless the request is pending, and otherwise holds for up to 25 seconds, answering as soon as the link is approved. A newer wait from the same session answers the older one with `pending`. Without a session the answer is `gone`. On `approved` the script submits the Continue form; on `gone` it tells the person to start again.
+- `POST /login/complete` (the Continue button) signs in when the session's request is approved. Otherwise it shows the waiting page again with "The sign-in link has not been approved yet."
+- `POST /login/code` takes the code. After 5 wrong codes the request is dropped.
 
 ## User check
 
@@ -62,7 +76,7 @@ The server does not follow redirects, gives up after 5 seconds, and reads at mos
 
 The app is asked:
 
-- after the email form, before a code is sent. Only `allowed` sends one.
+- after the email form, before the sign-in email is sent. Only `allowed` sends one.
 - on `/authorize` with a signed-in session, before consent or a code. Anything but `allowed` redirects with `access_denied`.
 - on each refresh, after the refresh token itself checks out. `denied` revokes the grant; no answer fails the refresh with `invalid_grant` but leaves the grant and refresh token usable.
 
@@ -72,11 +86,11 @@ Counted in memory, per hour, reset on restart:
 
 | Action | Limit |
 | --- | --- |
-| Sending a sign-in code | 5 per email address, 20 per IP |
-| Checking a sign-in code | 30 per IP |
+| Sending a sign-in email | 5 per email address, 20 per IP |
+| Checking a sign-in code or approving a link, together | 30 per IP |
 | `POST /register` | 20 per IP |
 
-Over the send limit the code form is shown as usual but no mail is sent. Over the check limit the code form shows an error with status `429`. Over the register limit the response is `429` `too_many_requests`.
+Over the send limit the waiting page is shown as usual but no mail is sent. Over the check limit the waiting page or the link page shows an error with status `429`. Over the register limit the response is `429` `too_many_requests`.
 
 ## Clients
 

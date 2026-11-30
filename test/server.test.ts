@@ -15,7 +15,9 @@ const RESOURCE = "https://code.rkroll.com/mcp";
 const REDIRECT = "http://localhost:9999/cb";
 const VERIFIER = randomToken(48);
 
-async function setup(t: TestContext) {
+const CSP = "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; form-action 'self'";
+
+async function setup(t: TestContext, waitMs = 5000) {
   const db = openDb(join(mkdtempSync(join(tmpdir(), "so-")), "db.sqlite"));
   const sent: { to: string; text: string }[] = [];
   const logs: string[] = [];
@@ -29,6 +31,7 @@ async function setup(t: TestContext) {
   };
   const server = createServer(
     cfg, db, async (to, _subject, text) => { sent.push({ to, text }); }, async (e, r) => app.answer(e, r), (l) => logs.push(l),
+    { waitMs },
   );
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   t.after(() => { server.closeAllConnections(); server.close(); });
@@ -101,7 +104,7 @@ test("full flow: sign in, consent, code, tokens, refresh, then a second authoriz
   let res = await b(`/authorize?${q}`);
   assert.equal(res.status, 200);
   assert.equal(res.headers.get("x-frame-options"), "DENY");
-  assert.equal(res.headers.get("content-security-policy"), "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'");
+  assert.equal(res.headers.get("content-security-policy"), CSP);
   assert.equal(res.headers.get("referrer-policy"), "no-referrer");
   assert.match(res.headers.get("set-cookie")!, /^sid=[^;]+; HttpOnly; Secure; SameSite=Lax; Path=\/; Max-Age=86400$/);
   let html = await res.text();
@@ -234,7 +237,7 @@ test("a denied email gets the same response as an allowed one, and no mail; a ch
     const b = browser(base);
     const csrf = csrfOf(await (await b(`/authorize?${q}`)).text());
     const res = await b("/login/email", post({ csrf, email, authz: q }));
-    return { status: res.status, html: (await res.text()).replace(csrf, "") };
+    return { status: res.status, html: (await res.text()).replaceAll(csrf, "") };
   };
   const known = await submit("a@example.com");
   assert.deepEqual(await submit("z@example.com"), known);
@@ -350,13 +353,12 @@ async function toConsent(base: string, sent: { text: string }[], q: string) {
   return { b, csp: { email: csp(emailRes), code: csp(codeRes), consent: csp(consentRes) }, html: await consentRes.text() };
 }
 
-test("code and consent pages add the redirect origin to form-action; the email page does not", async (t) => {
+test("waiting and consent pages add the redirect origin to form-action; the email page does not", async (t) => {
   const { base, sent } = await setup(t);
   const { csp } = await toConsent(base, sent, authzParams(await register(base)).toString());
-  const self = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'";
-  assert.equal(csp.email, self);
-  assert.equal(csp.code, `${self} http://localhost:9999`);
-  assert.equal(csp.consent, `${self} http://localhost:9999`);
+  assert.equal(csp.email, CSP);
+  assert.equal(csp.code, `${CSP} http://localhost:9999`);
+  assert.equal(csp.consent, `${CSP} http://localhost:9999`);
 });
 
 test("a request target of //host/authorize is a path, not an authority", async (t) => {
@@ -395,4 +397,162 @@ test("a wrong email code shows the code form with an error", async (t) => {
   const res = await b("/login/code", post({ csrf: csrfOf(html), code: "abcdef", authz: q }));
   assert.equal(res.status, 400);
   assert.match(await res.text(), /action="\/login\/code"/);
+});
+
+// Submits the email form and returns the waiting browser, its page, and the emailed link token and code.
+async function startLogin(base: string, sent: { text: string }[], q: string) {
+  const b = browser(base);
+  const csrf = csrfOf(await (await b(`/authorize?${q}`)).text());
+  const res = await b("/login/email", { ...post({ csrf, email: "a@example.com", authz: q }), headers: { "user-agent": "<b>Agent</b>" } });
+  const html = await res.text();
+  const text = sent.at(-1)!.text;
+  const link = text.match(/http:\S+/)![0];
+  return { b, res, html, link, t: new URL(link).searchParams.get("t")!, code: text.match(/\b\d{6}\b/)![0] };
+}
+
+const approve = (base: string, t: string) => fetch(`${base}/login/link`, post({ t }));
+const waitStatus = async (res: Response) => ((await res.json()) as { status: string }).status;
+const rows = (db: ReturnType<typeof openDb>) => JSON.stringify(db.prepare("SELECT * FROM email_logins").all());
+
+test("the waiting page loads /login.js, carries the code and Continue forms, and /login.js is served", async (t) => {
+  const { base, sent } = await setup(t);
+  const { html } = await startLogin(base, sent, authzParams(await register(base)).toString());
+  assert.match(html, /<script src="\/login\.js" defer><\/script>/);
+  assert.match(html, /action="\/login\/code"/);
+  assert.match(html, /action="\/login\/complete"/);
+  assert.ok(!/<script>/.test(html));
+  const js = await fetch(`${base}/login.js`);
+  assert.equal(js.status, 200);
+  assert.match(js.headers.get("content-type")!, /^text\/javascript/);
+  assert.match(await js.text(), /\/login\/wait/);
+});
+
+test("a link approved from a browser with no session signs in the waiting window", async (t) => {
+  const { base, sent, logs } = await setup(t);
+  const q = authzParams(await register(base)).toString();
+  const { b, html, link, t: token } = await startLogin(base, sent, q);
+  assert.ok(link.startsWith(`${base}/login/link?t=`));
+
+  let res = await fetch(link);
+  assert.equal(res.status, 200);
+  const confirm = await res.text();
+  assert.match(confirm, /Test App \(registered client\) asked to sign you in to https:\/\/code\.rkroll\.com\/mcp/);
+  assert.match(confirm, /127\.0\.0\.1 using &#60;b&#62;Agent&#60;\/b&#62;/);
+  assert.match(confirm, /action="\/login\/link"/);
+
+  res = await approve(base, token);
+  assert.equal(res.status, 200);
+  assert.match(await res.text(), /Go back to the window where you started/);
+
+  res = await b("/login/wait");
+  assert.equal(res.headers.get("cache-control"), "no-store");
+  assert.equal(await waitStatus(res), "approved");
+
+  res = await b("/login/complete", post({ csrf: csrfOf(html), authz: q }));
+  assert.equal(res.status, 303);
+  assert.equal(res.headers.get("location"), `/authorize?${q}`);
+  assert.match(await (await b(`/authorize?${q}`)).text(), /wants to access https:\/\/code\.rkroll\.com\/mcp as a@example\.com/);
+  assert.equal(await waitStatus(await b("/login/wait")), "gone");
+  assert.ok(!logs.some((l) => l.includes(token) || l.includes("?")), "token or query in log");
+});
+
+test("GET /login/link changes nothing", async (t) => {
+  const { base, db, sent } = await setup(t);
+  const { link } = await startLogin(base, sent, authzParams(await register(base)).toString());
+  const before = rows(db);
+  assert.equal((await fetch(link)).status, 200);
+  assert.equal((await fetch(link)).status, 200);
+  assert.equal(rows(db), before);
+});
+
+test("an expired link is no longer valid", async (t) => {
+  const { base, db, sent } = await setup(t);
+  const { link, t: token } = await startLogin(base, sent, authzParams(await register(base)).toString());
+  db.prepare("UPDATE email_logins SET expires_at = 0").run();
+  let res = await fetch(link);
+  assert.equal(res.status, 400);
+  assert.match(await res.text(), /no longer valid/);
+  res = await approve(base, token);
+  assert.equal(res.status, 400);
+  assert.match(await res.text(), /no longer valid/);
+});
+
+test("a link works once", async (t) => {
+  const { base, sent } = await setup(t);
+  const { link, t: token } = await startLogin(base, sent, authzParams(await register(base)).toString());
+  assert.equal((await approve(base, token)).status, 200);
+  assert.equal((await approve(base, token)).status, 400);
+  assert.equal((await fetch(link)).status, 400);
+});
+
+test("the code fails after the link was approved", async (t) => {
+  const { base, sent } = await setup(t);
+  const q = authzParams(await register(base)).toString();
+  const { b, html, t: token, code } = await startLogin(base, sent, q);
+  await approve(base, token);
+  assert.equal((await b("/login/code", post({ csrf: csrfOf(html), code, authz: q }))).status, 400);
+});
+
+test("the link fails after the code was used", async (t) => {
+  const { base, sent } = await setup(t);
+  const q = authzParams(await register(base)).toString();
+  const { b, html, t: token, code } = await startLogin(base, sent, q);
+  assert.equal((await b("/login/code", post({ csrf: csrfOf(html), code, authz: q }))).status, 303);
+  assert.equal((await approve(base, token)).status, 400);
+});
+
+test("/login/complete before approval re-shows the waiting page and does not sign in", async (t) => {
+  const { base, sent } = await setup(t);
+  const q = authzParams(await register(base)).toString();
+  const { b, html } = await startLogin(base, sent, q);
+  const res = await b("/login/complete", post({ csrf: csrfOf(html), authz: q }));
+  assert.equal(res.status, 400);
+  assert.match(await res.text(), /not been approved yet/);
+  assert.match(await (await b(`/authorize?${q}`)).text(), /action="\/login\/email"/);
+});
+
+test("/login/wait without a session is gone", async (t) => {
+  const { base } = await setup(t);
+  const res = await fetch(`${base}/login/wait`);
+  assert.equal(res.status, 200);
+  assert.equal(await waitStatus(res), "gone");
+});
+
+test("/login/wait answers pending when the hold times out", async (t) => {
+  const { base, sent } = await setup(t, 200);
+  const { b } = await startLogin(base, sent, authzParams(await register(base)).toString());
+  const start = performance.now();
+  assert.equal(await waitStatus(await b("/login/wait")), "pending");
+  assert.ok(performance.now() - start >= 150);
+});
+
+test("/login/wait answers approved as soon as the link is approved", async (t) => {
+  const { base, sent } = await setup(t, 10_000);
+  const { b, t: token } = await startLogin(base, sent, authzParams(await register(base)).toString());
+  const start = performance.now();
+  const waiting = b("/login/wait");
+  await new Promise((r) => setTimeout(r, 100));
+  await approve(base, token);
+  assert.equal(await waitStatus(await waiting), "approved");
+  assert.ok(performance.now() - start < 2000);
+});
+
+test("a second wait for the same session answers the first with pending", async (t) => {
+  const { base, sent } = await setup(t, 10_000);
+  const { b, t: token } = await startLogin(base, sent, authzParams(await register(base)).toString());
+  const first = b("/login/wait");
+  await new Promise((r) => setTimeout(r, 100));
+  const second = b("/login/wait");
+  assert.equal(await waitStatus(await first), "pending");
+  await approve(base, token);
+  assert.equal(await waitStatus(await second), "approved");
+});
+
+test("the database holds neither the emailed code nor the link token", async (t) => {
+  const { base, db, sent } = await setup(t);
+  const { t: token, code } = await startLogin(base, sent, authzParams(await register(base)).toString());
+  const stored = rows(db);
+  assert.ok(stored.includes("a@example.com"));
+  assert.ok(!stored.includes(token));
+  assert.ok(!stored.includes(code));
 });

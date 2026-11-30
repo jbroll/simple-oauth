@@ -1,0 +1,187 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { openDb } from "../src/db.ts";
+import {
+  approveLink, completeLogin, findLink, loginStatus, startEmailLogin, verifyEmailCode,
+} from "../src/emaillogin.ts";
+import { createMailer, type Mailer } from "../src/mail.ts";
+import type { UserCheck } from "../src/usercheck.ts";
+
+const RESOURCE = "https://code.example.com/mcp";
+const ISSUER = "https://auth.example.com";
+const REQ = { clientName: "App", clientHost: "app.example.com", resource: RESOURCE, ip: "192.0.2.1", userAgent: "UA" };
+
+const setup = () => {
+  const dir = mkdtempSync(join(tmpdir(), "so-"));
+  const db = openDb(join(dir, "db.sqlite"));
+  const sent: { to: string; subject: string; text: string }[] = [];
+  const mailer = async (to: string, subject: string, text: string) => { sent.push({ to, subject, text }); };
+  const asked: string[][] = [];
+  const check: UserCheck = async (email, resource) => {
+    asked.push([email, resource]);
+    return email === "a@example.com" ? "allowed" : email === "e@example.com" ? "error" : "denied";
+  };
+  const start = (session: string, email: string, m: Mailer = mailer, req = REQ) =>
+    startEmailLogin(db, m, check, ISSUER, session, email, req, 1000);
+  const codeOf = () => sent.at(-1)!.text.match(/\b\d{6}\b/)![0];
+  const tokenOf = () => new URL(sent.at(-1)!.text.match(/https:\S+/)![0]).searchParams.get("t")!;
+  const rows = () => db.prepare("SELECT * FROM email_logins").all();
+  return { dir, db, sent, asked, start, codeOf, tokenOf, rows };
+};
+
+test("an allowed email gets one mail with a link and a 6-digit code", async () => {
+  const { sent, asked, start } = setup();
+  await start("s1", " A@Example.com ");
+  assert.deepEqual(asked, [["a@example.com", RESOURCE]]);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].to, "a@example.com");
+  assert.equal(sent[0].subject, "Sign in to code.example.com");
+  assert.match(sent[0].text, /\b\d{6}\b/);
+  assert.match(sent[0].text, new RegExp(`${ISSUER}/login/link\\?t=[A-Za-z0-9_-]{43}\\n`));
+  assert.match(sent[0].text, /expire in 10 minutes/);
+});
+
+test("the client name does not appear in the email", async () => {
+  const { sent, start } = setup();
+  await start("s1", "a@example.com", undefined, { ...REQ, clientName: "Evil Corp" });
+  assert.ok(!sent[0].subject.includes("Evil") && !sent[0].text.includes("Evil"));
+});
+
+test("a denied or errored email gets no mail, and its pending row can never sign in", async () => {
+  const { db, sent, start, rows } = setup();
+  await start("s1", "x@example.com");
+  await start("s2", "e@example.com");
+  assert.equal(sent.length, 0);
+  assert.equal(loginStatus(db, "s1", 1001), "pending");
+  assert.deepEqual(rows().map((r) => r.code_hash), ["", ""]);
+});
+
+test("the row holds neither the code nor the link token in plain text", async () => {
+  const { start, codeOf, tokenOf, rows } = setup();
+  await start("s1", "a@example.com");
+  const row = JSON.stringify(rows());
+  assert.ok(!row.includes(codeOf()));
+  assert.ok(!row.includes(tokenOf()));
+});
+
+test("the user agent is stored truncated to 200 characters", async () => {
+  const { db, start, tokenOf } = setup();
+  await start("s1", "a@example.com", undefined, { ...REQ, userAgent: "x".repeat(500) });
+  assert.equal(findLink(db, tokenOf(), 1001)!.userAgent.length, 200);
+});
+
+test("correct code returns the email once", async () => {
+  const { db, start, codeOf } = setup();
+  await start("s1", "a@example.com");
+  const code = codeOf();
+  assert.equal(verifyEmailCode(db, "s1", code, 1001), "a@example.com");
+  assert.equal(verifyEmailCode(db, "s1", code, 1002), null);
+});
+
+test("code from another session fails", async () => {
+  const { db, start, codeOf } = setup();
+  await start("s1", "a@example.com");
+  assert.equal(verifyEmailCode(db, "s2", codeOf(), 1001), null);
+});
+
+test("expired code returns null and deletes the row", async () => {
+  const { db, start, codeOf, rows } = setup();
+  await start("s1", "a@example.com");
+  assert.equal(verifyEmailCode(db, "s1", codeOf(), 1601), null);
+  assert.equal(rows().length, 0);
+});
+
+test("five wrong codes burn the row, even for the right code", async () => {
+  const { db, start, codeOf, rows } = setup();
+  await start("s1", "a@example.com");
+  const code = codeOf();
+  const wrong = code === "000000" ? "111111" : "000000";
+  for (let i = 0; i < 4; i++) assert.equal(verifyEmailCode(db, "s1", wrong, 1001), null);
+  assert.equal(verifyEmailCode(db, "s1", "abc", 1001), null);
+  assert.equal(rows().length, 0);
+  assert.equal(verifyEmailCode(db, "s1", code, 1002), null);
+});
+
+test("a new login replaces the previous row and its link for the session", async () => {
+  const { db, start, tokenOf, rows } = setup();
+  await start("s1", "a@example.com");
+  const first = tokenOf();
+  await start("s1", "a@example.com");
+  assert.equal(rows().length, 1);
+  assert.equal(findLink(db, first, 1001), null);
+  assert.ok(findLink(db, tokenOf(), 1001));
+});
+
+test("findLink shows the request and changes nothing", async () => {
+  const { db, start, tokenOf, rows } = setup();
+  await start("s1", "a@example.com");
+  const before = JSON.stringify(rows());
+  assert.deepEqual(findLink(db, tokenOf(), 1001), REQ);
+  assert.equal(JSON.stringify(rows()), before);
+  assert.equal(findLink(db, "nope", 1001), null);
+});
+
+test("approving the link once makes the session approved and uses up link and code", async () => {
+  const { db, start, tokenOf, codeOf } = setup();
+  await start("s1", "a@example.com");
+  const token = tokenOf();
+  assert.equal(loginStatus(db, "s1", 1001), "pending");
+  assert.equal(approveLink(db, token, 1001), "s1");
+  assert.equal(loginStatus(db, "s1", 1002), "approved");
+  assert.equal(approveLink(db, token, 1002), null);
+  assert.equal(findLink(db, token, 1002), null);
+  assert.equal(verifyEmailCode(db, "s1", codeOf(), 1002), null);
+  assert.equal(completeLogin(db, "s1", 1003), "a@example.com");
+  assert.equal(loginStatus(db, "s1", 1004), "gone");
+  assert.equal(completeLogin(db, "s1", 1004), null);
+});
+
+test("completeLogin before approval returns null and keeps the request", async () => {
+  const { db, start } = setup();
+  await start("s1", "a@example.com");
+  assert.equal(completeLogin(db, "s1", 1001), null);
+  assert.equal(loginStatus(db, "s1", 1001), "pending");
+});
+
+test("an expired link cannot be shown or approved, and the request is gone", async () => {
+  const { db, start, tokenOf } = setup();
+  await start("s1", "a@example.com");
+  assert.equal(findLink(db, tokenOf(), 1600), null);
+  assert.equal(approveLink(db, tokenOf(), 1600), null);
+  assert.equal(loginStatus(db, "s1", 1600), "gone");
+});
+
+test("using the code makes the link unusable", async () => {
+  const { db, start, tokenOf, codeOf } = setup();
+  await start("s1", "a@example.com");
+  assert.equal(verifyEmailCode(db, "s1", codeOf(), 1001), "a@example.com");
+  assert.equal(approveLink(db, tokenOf(), 1002), null);
+});
+
+test("mail failure is swallowed and logs neither the code nor the link", async () => {
+  const { start } = setup();
+  const logged: string[] = [];
+  const orig = console.error;
+  console.error = (...a: unknown[]) => { logged.push(a.join(" ")); };
+  try {
+    await start("s1", "a@example.com", async () => { throw new Error("boom"); });
+  } finally {
+    console.error = orig;
+  }
+  assert.equal(logged.length, 1);
+  assert.ok(!/\d{6}|login\/link/.test(logged[0]));
+});
+
+test("file mailer appends To/Subject/body blocks", async () => {
+  const { dir } = setup();
+  const path = join(dir, "mail.txt");
+  const mailer = createMailer({ transport: "file", from: "f@example.com", path });
+  await mailer("a@example.com", "Hi", "body 123456");
+  await mailer("b@example.com", "Yo", "body2");
+  const out = readFileSync(path, "utf8");
+  assert.match(out, /To: a@example.com\nSubject: Hi\n\nbody 123456/);
+  assert.match(out, /To: b@example.com/);
+});

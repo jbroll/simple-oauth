@@ -10,29 +10,35 @@ One Node process, one SQLite file, no build step. Each module in `src/` is a set
 - `keys.ts`: Ed25519 signing keys, JWKS, JWT signing.
 - `clients.ts`: redirect URI rules, dynamic registration, client ID metadata document fetch.
 - `usercheck.ts`: asks an app whether an email may use it (signs the check JWT and fetches the check URL).
-- `emailcodes.ts`: issues and checks the 6-digit sign-in codes.
+- `emaillogin.ts`: email sign-in requests in `email_logins`: issues the link token and 6-digit code, checks the code, approves the link, completes the sign-in.
+- `loginwait.ts`: in-memory long-poll waiters for `GET /login/wait`, one per session.
+- `login.js`: the waiting page's script, served as `/login.js`.
 - `mail.ts`: SMTP or file mailer.
 - `ratelimit.ts`: fixed-window in-memory counters.
 - `grants.ts`: authorization codes, consents, grants, refresh rotation.
 - `session.ts`: the `sid` cookie and the `sessions` table.
-- `pages.ts`: HTML for the email, code, consent and error pages. Every value is HTML-escaped.
+- `pages.ts`: HTML for the email, waiting, link confirm, consent and error pages. Every value is HTML-escaped.
 - `server.ts`: routing, body limits, CSRF, rate limits, the authorize flow, and the request log.
 - `main.ts`: wires config, database, first signing key, mailer and user check, then listens.
 - `kit/resource-server.js`: separate, dependency-free module imported by resource servers to verify access tokens and answer user checks.
 
-`createServer` takes the mailer and the user check as arguments so tests can stub both.
+`createServer` takes the mailer and the user check as arguments so tests can stub both, and an optional `{ waitMs }` that shortens the `/login/wait` hold in tests.
 
 ## Data flow
 
 1. `GET /authorize` validates the client and `redirect_uri` before anything that could redirect, then PKCE, resource and scope. The original query string travels through the sign-in forms as the hidden `authz` field. The server re-encodes it and only ever appends it to `/authorize?`, so it cannot point the browser elsewhere.
-2. The email form posts to `/login/email`. In the background, `emailcodes.ts` asks the app named by `authz`'s resource whether it allows the address and, only if it does, stores a hashed code keyed by the session's ID hash and mails it. The response is sent without waiting for either, so allowed and unknown addresses answer alike, in the same time.
-3. `/login/code` checks the code, replaces the anonymous session with a signed-in one (session fixation guard), and returns to `/authorize`.
+2. The email form posts to `/login/email`. `emaillogin.ts` writes an `email_logins` row keyed by the session's ID hash, holding the hashed link token and code, the client name, resource, IP and user agent. In the background it asks the app named by `authz`'s resource whether it allows the address and, only if it does, mails the link and code. For any other address it blanks the code hash and sends nothing; the row stays pending until it expires. The response is sent without waiting for either, and `/login/wait` reports the same status for both, so allowed and unknown addresses answer alike, in the same time.
+3. The waiting page's script long-polls `/login/wait`. A request that is still pending is parked in `loginwait.ts` for up to 25 seconds. Approving the link (`POST /login/link`, from any browser) sets `approved_at` and wakes the parked request, and the script then posts `/login/complete`. Either `/login/complete` on an approved row or a correct code on `/login/code` deletes the row, replaces the anonymous session with a signed-in one (session fixation guard), and returns to `/authorize`. Approval also blocks the code, so whichever is used first uses up both.
 4. With a signed-in session, `/authorize` asks the app again before showing consent or issuing a code. The session lasts 24 hours and may come from signing in for a different app.
 5. `/consent` re-runs the authorize checks on `authz` before recording consent.
 6. `/authorize` then issues a 60-second code. `/token` exchanges it with the PKCE verifier for a JWT access token and an opaque refresh token, and rotates refresh tokens.
 7. A refresh runs reuse detection and the token checks first, then asks the app. The refresh token is spent only after an `allowed` answer, so a check that fails to answer leaves it usable for a retry. The final update requires the token to still be unspent; a refresh that lost a race with another one counts as reuse.
 
-Codes, refresh tokens and session IDs are stored and looked up by an indexed SHA-256 hash, so raw secrets are never compared or stored.
+Codes, link tokens, refresh tokens and session IDs are stored and looked up by an indexed SHA-256 hash, so raw secrets are never compared or stored. The 6-digit code is hashed together with the session's ID hash, so it only works in the browser that asked.
+
+## Why the link only approves
+
+`GET /login/link` changes nothing, because mail scanners fetch links before the person sees them. The link page's form posts the token, and the approval signs in the session that asked, not the browser that opened the link. That browser may be a phone with no session at all, so the confirm form needs no session or CSRF token; the link token is the secret. The confirm page shows the requesting IP and user agent so the person can tell whether they started it. Waiters live in memory, which suits the single-node scope; a restart drops them and the script simply polls again.
 
 ## User lists live in each app
 
