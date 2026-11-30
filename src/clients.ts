@@ -1,0 +1,143 @@
+import { lookup as dnsLookup } from "node:dns/promises";
+import { BlockList, isIP } from "node:net";
+import type { DatabaseSync } from "node:sqlite";
+import { now, randomToken } from "./crypto.ts";
+
+export type Client = { client_id: string; client_name?: string; redirect_uris: string[]; metadataHost?: string };
+type Lookup = (host: string, opts: { all: true }) => Promise<{ address: string; family: number }[]>;
+
+const CLAUDE_CALLBACK = "https://claude.ai/api/mcp/auth_callback";
+const MAX_METADATA_BYTES = 10_240;
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+const parse = (s: string): URL | null => {
+  try {
+    return new URL(s);
+  } catch {
+    return null;
+  }
+};
+
+export const redirectAllowed = (uri: string): boolean => {
+  const u = parse(uri);
+  if (!u || uri.includes("#") || u.username || u.password) return false;
+  if (u.protocol === "http:") return u.hostname === "localhost" || u.hostname === "127.0.0.1";
+  if (u.protocol !== "https:") return false;
+  return uri === CLAUDE_CALLBACK || u.hostname === "rkroll.com" || u.hostname.endsWith(".rkroll.com");
+};
+
+const withoutPort = (u: URL): string => {
+  u.port = "";
+  return u.href;
+};
+
+export const redirectMatches = (registered: string[], requested: string): boolean => {
+  if (registered.includes(requested)) return true;
+  const req = parse(requested);
+  if (req?.protocol !== "http:" || !LOOPBACK_HOSTS.has(req.hostname)) return false;
+  const reqHref = withoutPort(req);
+  return registered.some((r) => {
+    const u = parse(r);
+    return u?.protocol === "http:" && withoutPort(u) === reqHref;
+  });
+};
+
+const GRANT_TYPES = ["authorization_code", "refresh_token"];
+
+const validUris = (v: unknown): v is string[] =>
+  Array.isArray(v) && v.length > 0 && v.every((u) => typeof u === "string" && redirectAllowed(u));
+
+export const registerClient = (db: DatabaseSync, body: unknown): { status: number; json: object } => {
+  const b = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
+  if (!validUris(b.redirect_uris)) return { status: 400, json: { error: "invalid_redirect_uri" } };
+  const grants = b.grant_types;
+  if (
+    (b.token_endpoint_auth_method !== undefined && b.token_endpoint_auth_method !== "none") ||
+    (grants !== undefined && !(Array.isArray(grants) && grants.every((g) => GRANT_TYPES.includes(g))))
+  ) return { status: 400, json: { error: "invalid_client_metadata" } };
+  const client_id = randomToken(16);
+  const client_id_issued_at = now();
+  const client_name = typeof b.client_name === "string" ? b.client_name : undefined;
+  db.prepare("INSERT INTO clients (client_id, client_name, redirect_uris, created_at) VALUES (?, ?, ?, ?)")
+    .run(client_id, client_name ?? null, JSON.stringify(b.redirect_uris), client_id_issued_at);
+  return {
+    status: 201,
+    json: {
+      client_id,
+      client_id_issued_at,
+      client_name,
+      redirect_uris: b.redirect_uris,
+      token_endpoint_auth_method: "none",
+      grant_types: GRANT_TYPES,
+      response_types: ["code"],
+    },
+  };
+};
+
+const blocked = new BlockList();
+for (const [net, prefix] of [["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8], ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.168.0.0", 16]] as const)
+  blocked.addSubnet(net, prefix, "ipv4");
+// BlockList also matches IPv4-mapped IPv6 (::ffff:127.0.0.1) against the IPv4 rules.
+for (const [net, prefix] of [["::", 128], ["::1", 128], ["fc00::", 7], ["fe80::", 10]] as const)
+  blocked.addSubnet(net, prefix, "ipv6");
+
+const readCapped = async (res: Response): Promise<string | null> => {
+  if (!res.body) return null;
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > MAX_METADATA_BYTES) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+};
+
+const fetchMetadata = async (clientId: string, fetchImpl: typeof fetch, lookup: Lookup, signal: AbortSignal): Promise<Client | null> => {
+  const u = parse(clientId);
+  if (
+    !u || u.protocol !== "https:" || u.port || u.pathname === "/" || clientId.includes("#") ||
+    u.username || u.password || u.hostname.startsWith("[") || isIP(u.hostname) || u.hostname === "localhost"
+  ) return null;
+  const addresses = await lookup(u.hostname, { all: true });
+  if (addresses.length === 0 || addresses.some((a) => blocked.check(a.address, a.family === 6 ? "ipv6" : "ipv4"))) return null;
+  const res = await fetchImpl(clientId, { redirect: "error", signal });
+  if (!res.ok) return null;
+  const text = await readCapped(res);
+  if (text === null) return null;
+  const doc = JSON.parse(text);
+  if (
+    doc?.client_id !== clientId || !validUris(doc.redirect_uris) ||
+    (doc.token_endpoint_auth_method !== undefined && doc.token_endpoint_auth_method !== "none")
+  ) return null;
+  const client_name = typeof doc.client_name === "string" ? doc.client_name : undefined;
+  return { client_id: clientId, client_name, redirect_uris: doc.redirect_uris, metadataHost: u.host };
+};
+
+export const resolveClient = async (
+  db: DatabaseSync,
+  clientId: string,
+  fetchImpl: typeof fetch = fetch,
+  lookup: Lookup = dnsLookup,
+  timeoutMs = 5000,
+): Promise<Client | null> => {
+  if (clientId.startsWith("https://")) {
+    const signal = AbortSignal.timeout(timeoutMs);
+    // Race the abort too, so a fetch that ignores its signal still gives up.
+    const aborted = new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+    return Promise.race([fetchMetadata(clientId, fetchImpl, lookup, signal), aborted]).catch(() => null);
+  }
+  const row = db.prepare("SELECT client_id, client_name, redirect_uris FROM clients WHERE client_id = ?").get(clientId);
+  if (!row) return null;
+  return {
+    client_id: row.client_id as string,
+    client_name: (row.client_name as string | null) ?? undefined,
+    redirect_uris: JSON.parse(row.redirect_uris as string),
+  };
+};

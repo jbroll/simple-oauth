@@ -1,5 +1,22 @@
 # User manual
 
+## Clients
+
+All clients are public: no client secret, `token_endpoint_auth_method` `none`.
+
+Redirect URIs must be one of:
+
+- exactly `https://claude.ai/api/mcp/auth_callback`
+- any `http://localhost` or `http://127.0.0.1` URI, on any port
+- any `https` URI whose host is `rkroll.com` or ends in `.rkroll.com`
+
+URIs with a fragment or userinfo are refused. A requested redirect URI must equal a registered one exactly, except that for `http` on `localhost`, `127.0.0.1` or `[::1]` the port is ignored (RFC 8252).
+
+A client gets an ID in one of two ways:
+
+- Dynamic registration (RFC 7591). `redirect_uris` is required. `token_endpoint_auth_method`, if sent, must be `none`, and `grant_types` may contain only `authorization_code` and `refresh_token`. Errors are `400` `invalid_redirect_uri` or `invalid_client_metadata`; success is `201` with the new `client_id`.
+- Client ID metadata document. A `client_id` that is an `https` URL is fetched as the client's metadata. The URL must use port 443, have a path, and have no fragment; its host must not be an IP address or `localhost` and must not resolve to a loopback, private, link-local, CGNAT or unspecified address. The fetch does not follow redirects, times out after 5 seconds, and reads at most 10 240 bytes. The document must be JSON with `client_id` equal to the URL and allowed `redirect_uris`. The consent screen shows the URL's host, since `client_name` is self-asserted.
+
 ## Resource-server kit
 
 `simple-oauth/kit` is a dependency-free module for services that accept access tokens from this server. It uses only `node:crypto` and the global `fetch`.
