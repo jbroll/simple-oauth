@@ -13,14 +13,27 @@ export type Config = {
     | { transport: "file"; from: string; path: string };
 };
 
+const checks: Record<string, (v: unknown) => boolean> = {
+  string: (v) => typeof v === "string",
+  integer: (v) => Number.isInteger(v),
+  boolean: (v) => typeof v === "boolean",
+  strings: (v) => Array.isArray(v) && v.every((x) => typeof x === "string"),
+};
+
+function check(obj: Record<string, unknown>, shape: Record<string, string>, prefix = ""): void {
+  for (const [k, type] of Object.entries(shape)) {
+    if (!checks[type]!(obj[k])) throw new Error(`config: "${prefix}${k}" must be ${type === "strings" ? "an array of strings" : `a ${type}`}`);
+  }
+}
+
 export function loadConfig(path = process.env.SIMPLE_OAUTH_CONFIG ?? "./config.json"): Config {
   const c = JSON.parse(readFileSync(path, "utf8"));
-  for (const k of ["issuer", "host", "port", "dbPath", "resources", "scopes", "trustProxy", "mail"]) {
-    if (c[k] === undefined) throw new Error(`config: missing "${k}"`);
-  }
+  if (c === null || typeof c !== "object") throw new Error("config: must be a JSON object");
+  check(c, { issuer: "string", host: "string", port: "integer", dbPath: "string", resources: "strings", scopes: "strings", trustProxy: "boolean" });
   const m = c.mail;
-  const needed = m.transport === "smtp" ? ["from", "host", "port", "secure"] : m.transport === "file" ? ["from", "path"] : null;
-  if (!needed) throw new Error(`config: mail.transport must be "smtp" or "file"`);
-  for (const k of needed) if (m[k] === undefined) throw new Error(`config: missing "mail.${k}"`);
-  return { ...c, issuer: String(c.issuer).replace(/\/$/, "") };
+  if (m === null || typeof m !== "object") throw new Error(`config: "mail" must be an object`);
+  if (m.transport === "smtp") check(m, { from: "string", host: "string", port: "integer", secure: "boolean" }, "mail.");
+  else if (m.transport === "file") check(m, { from: "string", path: "string" }, "mail.");
+  else throw new Error(`config: mail.transport must be "smtp" or "file"`);
+  return { ...c, issuer: c.issuer.replace(/\/$/, "") };
 }
