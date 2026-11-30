@@ -118,3 +118,16 @@ createServer(async (req, res) => {
 - `requireBearer(req, res, { resource, issuer })` resolves to the claims of a valid `Authorization: Bearer` token. Otherwise it sends `401` with `WWW-Authenticate: Bearer resource_metadata="<metadata URL>"` and resolves to `null`. Tokens in the query string are ignored.
 
 Access tokens are EdDSA (Ed25519) JWTs valid for 900 seconds. A rotated signing key stays in the JWKS for 900 seconds so tokens it signed still verify.
+
+## Admin CLI
+
+`npm run admin -- <command>` (or `simple-oauth-admin <command>` when installed) reads the same config file as the server and works on its database. Output is tab-separated lines. Exit code 0 on success, 1 when a grant ID does not exist, 2 for an unknown command or missing argument (usage is printed).
+
+- `users add EMAIL`: allow an email to sign in. The email is lowercased.
+- `users remove EMAIL`: delete the user, end their sessions and revoke their grants.
+- `users list`: `email`, `created_at`.
+- `clients list`: registered clients (`client_id`, `registered`, name), then client IDs that appear in grants but are not registered, such as CIMD URLs (`client_id`, `cimd`).
+- `clients revoke CLIENT_ID`: delete the registration, delete its consents and revoke its grants. Prints the number of grants revoked.
+- `grants list`: `id`, `email`, `client_id`, `resource`, `scope`, `created_at`, `revoked_at`.
+- `grants revoke GRANT_ID`: revoke one grant. Its refresh tokens stop working. Access tokens already issued last until they expire.
+- `keys rotate`: retire the active signing key and create a new one. Prints the new `kid`.

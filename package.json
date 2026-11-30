@@ -9,10 +9,14 @@
       "default": "./kit/resource-server.js"
     }
   },
+  "bin": {
+    "simple-oauth-admin": "src/admin.ts"
+  },
   "engines": {
     "node": ">=24"
   },
   "scripts": {
+    "admin": "node src/admin.ts",
     "start": "node src/main.ts",
     "test": "node --disable-warning=ExperimentalWarning --test",
     "typecheck": "tsc --noEmit"
