@@ -41,7 +41,7 @@ In another terminal:
 ISSUER=http://127.0.0.1:9000 RESOURCE=http://127.0.0.1:9100/mcp PORT=9100 node examples/stub-mcp.ts
 ```
 
-Without a token it answers `401` and points at its metadata:
+Without a token it answers `401` with a `WWW-Authenticate: Bearer resource_metadata="..."` header pointing at its metadata:
 
 ```
 curl -si -X POST http://127.0.0.1:9100/mcp
@@ -55,3 +55,5 @@ claude mcp add --transport http stub http://127.0.0.1:9100/mcp
 ```
 
 In Claude Code, run `/mcp` and authenticate `stub`. The browser opens the sign-in page. Enter `you@example.com`, read the 6-digit code from `data/outbox.txt`, enter it, and approve the consent page. The stub's `whoami` tool then returns your email and the client ID.
+
+The `Secure` session cookie is accepted on `http://127.0.0.1` by Chromium and Firefox but not by Safari, where the first form POST fails with "This form has expired".

@@ -24,7 +24,7 @@ All paths are relative to `issuer`.
 | `POST /login/email`, `POST /login/code`, `POST /consent` | Forms posted by the sign-in pages |
 | `POST /token` | Code exchange and refresh, `application/x-www-form-urlencoded` only |
 
-The metadata document holds `issuer`, `authorization_endpoint`, `token_endpoint`, `registration_endpoint`, `jwks_uri`, `response_types_supported` `["code"]`, `grant_types_supported` `["authorization_code","refresh_token"]`, `code_challenge_methods_supported` `["S256"]`, `token_endpoint_auth_methods_supported` `["none"]`, `client_id_metadata_document_supported` `true`, and `scopes_supported` from the config.
+The metadata document holds `issuer`, `authorization_endpoint`, `token_endpoint`, `registration_endpoint`, `jwks_uri`, `response_types_supported` `["code"]`, `grant_types_supported` `["authorization_code","refresh_token"]`, `code_challenge_methods_supported` `["S256"]`, `authorization_response_iss_parameter_supported` `true`, `token_endpoint_auth_methods_supported` `["none"]`, `client_id_metadata_document_supported` `true`, and `scopes_supported` from the config.
 
 Request bodies over 16 KB get `413`.
 

@@ -79,6 +79,7 @@ test("discovery is served at both paths with every field", async (t) => {
     response_types_supported: ["code"],
     grant_types_supported: ["authorization_code", "refresh_token"],
     code_challenge_methods_supported: ["S256"],
+    authorization_response_iss_parameter_supported: true,
     token_endpoint_auth_methods_supported: ["none"],
     client_id_metadata_document_supported: true,
     scopes_supported: ["mcp"],

@@ -11,5 +11,25 @@
 ## Hardening
 
 - DNS-rebinding hardening for the client ID metadata document fetch: pin the address that passed the check and connect to it.
-- Delete expired and used rows from `auth_codes`, `refresh_tokens`, `sessions` and `email_codes`.
+- Delete expired and used rows from `auth_codes`, `refresh_tokens`, `sessions` and `email_codes`. A cookieless `GET /authorize` creates a session row, so include sessions.
 - Cache client ID metadata documents.
+- `mail.user` and `mail.pass` are not type-checked in config.
+- Kit: JWKS fetch has no timeout, so an issuer outage surfaces as 401. The in-flight refetch promise is not shared. A trailing-slash issuer yields `//jwks.json`. Refetch throttle and TTL are untested.
+- The client ID metadata address blocklist misses NAT64 (`64:ff9b::/96`), 6to4, multicast, reserved (`240.0.0.0/4`) and `198.18.0.0/15`.
+- Registration accepts `grant_types: []` and does not cap the `redirect_uris` count or `client_name` length.
+- `[::1]` is honored by `redirectMatches` but refused by `redirectAllowed`. Make them agree.
+- Oversized request bodies are drained, not destroyed.
+- emailcodes logs through `console.error`, not the server's injected log.
+- `users remove` leaves consents and is not in a transaction. Revoking or removing an unknown client or user exits 0 silently.
+- The stub MCP server answers unknown notifications with 200 and an error instead of 202.
+
+## Tests
+
+- Redirect allowlist edge cases: trailing dot, uppercase, backslash.
+- Client ID metadata fetch: non-2xx and non-JSON responses.
+- 5 wrong code attempts, and a log-leak test.
+- The +60 s auth code boundary.
+- 413 on form POST.
+- `trustProxy` client IP.
+- 429 on verify and register.
+- Admin extra arguments and unknown email.

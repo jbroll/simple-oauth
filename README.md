@@ -8,6 +8,12 @@ Install:
 npm install
 ```
 
+Connect Claude Code to an MCP server that uses it:
+
+```
+claude mcp add --transport http code https://code.rkroll.com/mcp
+```
+
 - [Quickstart](docs/quickstart.md)
 - [Install and configuration](docs/install.md)
 - [User manual](docs/user-manual.md)

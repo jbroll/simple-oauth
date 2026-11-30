@@ -138,6 +138,17 @@ test("resolveClient gives up on a hung fetch", async () => {
   assert.ok(Date.now() - start < 1000);
 });
 
+test("a failing resolve logs host and reason, never the body", async (t) => {
+  const err = t.mock.method(console, "error", () => {});
+  const secret = "SECRET-BODY-TEXT";
+  assert.equal(await resolveClient(tmpDb(), cimdId, async () => new Response(secret), publicLookup), null);
+  assert.equal(err.mock.callCount(), 1);
+  const line = String(err.mock.calls[0].arguments[0]);
+  assert.match(line, /app\.example\.com/);
+  assert.match(line, /bad-json/);
+  assert.ok(!line.includes(secret));
+});
+
 test("resolveClient reads registered clients from the table", async () => {
   const db = tmpDb();
   assert.equal(await resolveClient(db, "unknown-id"), null);

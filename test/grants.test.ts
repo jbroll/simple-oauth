@@ -90,6 +90,14 @@ test("refresh with another client_id is invalid_grant", () => {
   assert.deepEqual(refresh(db, ISS, { refresh_token: first.refresh_token, client_id: "c2" }, 1002), bad);
 });
 
+test("a spent refresh token with the wrong client_id still revokes the grant", () => {
+  const { db, exchange } = setup();
+  const first = ok(exchange());
+  const second = ok(refresh(db, ISS, { refresh_token: first.refresh_token, client_id: "c1" }, 1002));
+  assert.deepEqual(refresh(db, ISS, { refresh_token: first.refresh_token, client_id: "c2" }, 1003), bad);
+  assert.deepEqual(refresh(db, ISS, { refresh_token: second.refresh_token, client_id: "c1" }, 1004), bad);
+});
+
 test("refresh token expires after 30 days", () => {
   const { db, exchange } = setup();
   const t = ok(exchange()).refresh_token;

@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS refresh_tokens(token_hash TEXT PRIMARY KEY, grant_id 
 
 export function openDb(path: string): DatabaseSync {
   mkdirSync(dirname(path), { recursive: true });
-  const db = new DatabaseSync(path);
+  const db = new DatabaseSync(path, { timeout: 5000 });
   db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
   db.exec(SCHEMA);
   return db;

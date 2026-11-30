@@ -99,25 +99,44 @@ const readCapped = async (res: Response): Promise<string | null> => {
   return Buffer.concat(chunks).toString("utf8");
 };
 
-const fetchMetadata = async (clientId: string, fetchImpl: typeof fetch, lookup: Lookup, signal: AbortSignal): Promise<Client | null> => {
+const fail = (reason: string): never => {
+  throw new Error(reason);
+};
+
+const fetchMetadata = async (clientId: string, fetchImpl: typeof fetch, lookup: Lookup, signal: AbortSignal): Promise<Client> => {
   const u = parse(clientId);
   if (
     !u || u.protocol !== "https:" || u.port || u.pathname === "/" || clientId.includes("#") ||
     u.username || u.password || u.hostname.startsWith("[") || isIP(u.hostname) || u.hostname === "localhost"
-  ) return null;
-  const addresses = await lookup(u.hostname, { all: true });
-  if (addresses.length === 0 || addresses.some((a) => blocked.check(a.address, a.family === 6 ? "ipv6" : "ipv4"))) return null;
+  ) return fail("bad-url");
+  const addresses = await lookup(u.hostname, { all: true }).catch(() => fail("dns"));
+  if (addresses.length === 0) fail("dns");
+  if (addresses.some((a) => blocked.check(a.address, a.family === 6 ? "ipv6" : "ipv4"))) fail("blocked-address");
   const res = await fetchImpl(clientId, { redirect: "error", signal });
-  if (!res.ok) return null;
+  if (!res.ok) fail("http-status");
   const text = await readCapped(res);
-  if (text === null) return null;
-  const doc = JSON.parse(text);
+  if (text === null) return fail("too-large");
+  const doc = (() => {
+    try {
+      return JSON.parse(text);
+    } catch {
+      return fail("bad-json");
+    }
+  })();
   if (
     doc?.client_id !== clientId || !validUris(doc.redirect_uris) ||
     (doc.token_endpoint_auth_method !== undefined && doc.token_endpoint_auth_method !== "none")
-  ) return null;
+  ) fail("invalid-document");
   const client_name = typeof doc.client_name === "string" ? doc.client_name : undefined;
   return { client_id: clientId, client_name, redirect_uris: doc.redirect_uris, metadataHost: u.host };
+};
+
+const REASONS = new Set(["dns", "blocked-address", "http-status", "too-large", "bad-json", "invalid-document", "bad-url"]);
+
+const logFailure = (clientId: string, err: unknown) => {
+  const msg = err instanceof Error ? err.message : "";
+  const reason = REASONS.has(msg) ? msg : err instanceof Error && err.name === "TimeoutError" ? "timeout" : "fetch-error";
+  console.error(`cimd fetch failed host=${parse(clientId)?.host ?? "-"} reason=${reason}`);
 };
 
 export const resolveClient = async (
@@ -131,7 +150,10 @@ export const resolveClient = async (
     const signal = AbortSignal.timeout(timeoutMs);
     // Race the abort too, so a fetch that ignores its signal still gives up.
     const aborted = new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
-    return Promise.race([fetchMetadata(clientId, fetchImpl, lookup, signal), aborted]).catch(() => null);
+    return Promise.race([fetchMetadata(clientId, fetchImpl, lookup, signal), aborted]).catch((err) => {
+      logFailure(clientId, err);
+      return null;
+    });
   }
   const row = db.prepare("SELECT client_id, client_name, redirect_uris FROM clients WHERE client_id = ?").get(clientId);
   if (!row) return null;

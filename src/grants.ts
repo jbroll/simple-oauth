@@ -92,18 +92,19 @@ export function exchangeAuthCode(
 export function refresh(
   db: DatabaseSync, issuer: string, p: { refresh_token: string; client_id: string }, at = now(),
 ): TokenResult {
-  if (!p.refresh_token || !p.client_id) return invalidRequest;
+  if (!p.refresh_token) return invalidRequest;
   const hash = sha256(p.refresh_token);
   return tx(db, () => {
     const row = db.prepare(`SELECT r.expires_at AS token_expires_at, r.used_at, g.* FROM refresh_tokens r
       JOIN grants g ON g.id = r.grant_id WHERE r.token_hash = ?`).get(hash) as
       | (Grant & { token_expires_at: number; used_at: number | null })
       | undefined;
-    if (!row || row.client_id !== p.client_id) return invalidGrant;
-    if (row.used_at !== null) {
+    if (row && row.used_at !== null) {
       revoke(db, row.id, at);
       return invalidGrant;
     }
+    if (!p.client_id) return invalidRequest;
+    if (!row || row.client_id !== p.client_id) return invalidGrant;
     if (row.revoked_at !== null || row.token_expires_at < at) return invalidGrant;
     db.prepare("UPDATE refresh_tokens SET used_at = ? WHERE token_hash = ?").run(at, hash);
     return issueTokens(db, issuer, row, at);
