@@ -13,7 +13,7 @@ test("openDb is idempotent and creates all tables", () => {
     .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
     .all()
     .map((r) => r.name);
-  for (const t of ["users", "clients", "keys", "sessions", "email_codes", "consents", "auth_codes", "grants", "refresh_tokens"]) {
+  for (const t of ["clients", "keys", "sessions", "email_codes", "consents", "auth_codes", "grants", "refresh_tokens"]) {
     assert.ok(names.includes(t), t);
   }
   assert.equal(db.prepare("PRAGMA foreign_keys").get()?.foreign_keys, 1);

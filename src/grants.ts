@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { now, randomToken, sha256, verifyPkce } from "./crypto.ts";
 import { signAccessToken } from "./keys.ts";
+import type { UserCheck } from "./usercheck.ts";
 
 export type TokenResponse = { access_token: string; token_type: "Bearer"; expires_in: 900; refresh_token: string; scope: string };
 export type TokenResult = { ok: true; body: TokenResponse } | { ok: false; error: "invalid_grant" | "invalid_request" };
@@ -89,12 +90,12 @@ export function exchangeAuthCode(
   });
 }
 
-export function refresh(
-  db: DatabaseSync, issuer: string, p: { refresh_token: string; client_id: string }, at = now(),
-): TokenResult {
+export async function refresh(
+  db: DatabaseSync, issuer: string, p: { refresh_token: string; client_id: string }, check: UserCheck, at = now(),
+): Promise<TokenResult> {
   if (!p.refresh_token) return invalidRequest;
   const hash = sha256(p.refresh_token);
-  return tx(db, () => {
+  const found = tx(db, (): TokenResult | Grant => {
     const row = db.prepare(`SELECT r.expires_at AS token_expires_at, r.used_at, g.* FROM refresh_tokens r
       JOIN grants g ON g.id = r.grant_id WHERE r.token_hash = ?`).get(hash) as
       | (Grant & { token_expires_at: number; used_at: number | null })
@@ -106,8 +107,22 @@ export function refresh(
     if (!p.client_id) return invalidRequest;
     if (!row || row.client_id !== p.client_id) return invalidGrant;
     if (row.revoked_at !== null || row.token_expires_at < at) return invalidGrant;
-    db.prepare("UPDATE refresh_tokens SET used_at = ? WHERE token_hash = ?").run(at, hash);
-    return issueTokens(db, issuer, row, at);
+    return row;
+  });
+  if ("ok" in found) return found;
+  // The token is spent only after the check, so a check error leaves it usable for a retry.
+  const verdict = await check(found.email, found.resource);
+  if (verdict === "denied") revoke(db, found.id, at);
+  if (verdict !== "allowed") return invalidGrant;
+  return tx(db, () => {
+    const spent = db.prepare(`UPDATE refresh_tokens SET used_at = ? WHERE token_hash = ? AND used_at IS NULL
+      AND grant_id IN (SELECT id FROM grants WHERE revoked_at IS NULL)`).run(at, hash).changes;
+    // Spent by a concurrent refresh while the check ran: the same reuse that revokes above.
+    if (!spent) {
+      revoke(db, found.id, at);
+      return invalidGrant;
+    }
+    return issueTokens(db, issuer, found, at);
   });
 }
 

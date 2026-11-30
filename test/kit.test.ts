@@ -12,8 +12,11 @@ import {
   protectedResourceHandler,
   protectedResourceMetadataUrl,
   requireBearer,
+  userCheckHandler,
+  userCheckUrl,
   verifyAccessToken,
 } from "../kit/resource-server.js";
+import { signUserCheck } from "../src/usercheck.ts";
 
 const db = openDb(join(mkdtempSync(join(tmpdir(), "so-")), "db.sqlite"));
 let server: Server;
@@ -28,6 +31,7 @@ before(async () => {
       return;
     }
     if (protectedResourceHandler({ resource, issuer, scopes: ["mcp"] })(req, res)) return;
+    if (userCheckHandler({ resource, issuer, isAllowed: async (email) => email === "a@rkroll.com" })(req, res)) return;
     const claims = await requireBearer(req, res, { resource, issuer });
     if (claims) res.end(JSON.stringify(claims));
   });
@@ -101,6 +105,44 @@ test("requireBearer answers 401 with resource_metadata, ignores query tokens", a
   const ok = await fetch(resource, { headers: { Authorization: `Bearer ${token}` } });
   assert.equal(ok.status, 200);
   assert.equal((await ok.json()).sub, "a@rkroll.com");
+});
+
+test("userCheckUrl inserts the well-known path, and none for a root resource", () => {
+  assert.equal(userCheckUrl("https://code.rkroll.com/mcp"), "https://code.rkroll.com/.well-known/oauth-user-check/mcp");
+  assert.equal(userCheckUrl("https://code.rkroll.com/"), "https://code.rkroll.com/.well-known/oauth-user-check");
+});
+
+const ask = (authorization?: string) =>
+  fetch(userCheckUrl(resource), { headers: authorization ? { Authorization: authorization } : {} });
+
+test("userCheckHandler answers allowed for a listed email and false for others", async () => {
+  for (const [sub, allowed] of [["a@rkroll.com", true], ["z@rkroll.com", false]] as const) {
+    const res = await ask(`Bearer ${signUserCheck(db, issuer, resource, sub)}`);
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { allowed });
+  }
+});
+
+test("userCheckHandler rejects an access token, wrong aud, wrong iss, expired and a missing header", async () => {
+  for (const auth of [
+    `Bearer ${signAccessToken(db, claims())}`,
+    `Bearer ${signUserCheck(db, issuer, "https://x.rkroll.com/mcp", "a@rkroll.com")}`,
+    `Bearer ${signUserCheck(db, "https://evil.example", resource, "a@rkroll.com")}`,
+    `Bearer ${signUserCheck(db, issuer, resource, "a@rkroll.com", now() - 1000)}`,
+    undefined,
+  ]) {
+    assert.equal((await ask(auth)).status, 401, auth);
+  }
+});
+
+test("userCheckHandler ignores other paths", () => {
+  const handler = userCheckHandler({ resource, issuer, isAllowed: () => true });
+  assert.equal(handler({ url: "/mcp", headers: {} } as never, {} as never), false);
+  assert.equal(handler({ url: "/.well-known/oauth-user-check", headers: {} } as never, {} as never), false);
+});
+
+test("verifyAccessToken rejects a user-check JWT", async () => {
+  await assert.rejects(verifyAccessToken(signUserCheck(db, issuer, resource, "a@rkroll.com"), resource, issuer), /bad header/);
 });
 
 test("a token signed after rotation verifies via JWKS refetch", async () => {

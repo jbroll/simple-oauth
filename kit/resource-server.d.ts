@@ -20,6 +20,14 @@ export function protectedResourceHandler(options: {
   scopes?: string[];
 }): (req: IncomingMessage, res: ServerResponse) => boolean;
 
+export function userCheckUrl(resource: string): string;
+
+export function userCheckHandler(options: {
+  resource: string;
+  issuer: string;
+  isAllowed: (email: string) => boolean | Promise<boolean>;
+}): (req: IncomingMessage, res: ServerResponse) => boolean;
+
 export function requireBearer(
   req: IncomingMessage,
   res: ServerResponse,

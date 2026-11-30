@@ -3,11 +3,14 @@ import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { DatabaseSync } from "node:sqlite";
 import { openDb } from "../src/db.ts";
 import { pkceS256 } from "../src/crypto.ts";
 import {
   exchangeAuthCode, hasConsent, issueAuthCode, listGrants, recordConsent, refresh, revokeClientGrants, revokeGrant,
+  type TokenResult,
 } from "../src/grants.ts";
+import type { CheckResult } from "../src/usercheck.ts";
 
 const ISS = "https://auth.example.com";
 const VERIFIER = "v".repeat(43);
@@ -24,7 +27,10 @@ const setup = () => {
   return { db, code, exchange };
 };
 
-const ok = (r: ReturnType<typeof refresh>) => {
+const use = (db: DatabaseSync, refresh_token: string, at: number, client_id = "c1", answer: CheckResult = "allowed") =>
+  refresh(db, ISS, { refresh_token, client_id }, async () => answer, at);
+
+const ok = (r: TokenResult) => {
   assert.ok(r.ok);
   return r.body;
 };
@@ -67,47 +73,82 @@ test("mismatched client_id or redirect_uri is invalid_grant", () => {
   assert.deepEqual(setup().exchange(1001, { redirect_uri: "http://localhost/other" }), bad);
 });
 
-test("code reuse revokes the first exchange's refresh token", () => {
+test("code reuse revokes the first exchange's refresh token", async () => {
   const { db, exchange } = setup();
   const first = ok(exchange());
   assert.deepEqual(exchange(1002), bad);
-  assert.deepEqual(refresh(db, ISS, { refresh_token: first.refresh_token, client_id: "c1" }, 1003), bad);
+  assert.deepEqual(await use(db, first.refresh_token, 1003), bad);
   assert.ok(listGrants(db)[0].revoked_at);
 });
 
-test("refresh rotates, and reuse of a rotated token revokes the grant", () => {
+test("refresh rotates, and reuse of a rotated token revokes the grant", async () => {
   const { db, exchange } = setup();
   const first = ok(exchange());
-  const second = ok(refresh(db, ISS, { refresh_token: first.refresh_token, client_id: "c1" }, 1002));
+  const second = ok(await use(db, first.refresh_token, 1002));
   assert.notEqual(second.refresh_token, first.refresh_token);
-  assert.deepEqual(refresh(db, ISS, { refresh_token: first.refresh_token, client_id: "c1" }, 1003), bad);
-  assert.deepEqual(refresh(db, ISS, { refresh_token: second.refresh_token, client_id: "c1" }, 1004), bad);
+  assert.deepEqual(await use(db, first.refresh_token, 1003), bad);
+  assert.deepEqual(await use(db, second.refresh_token, 1004), bad);
 });
 
-test("refresh with another client_id is invalid_grant", () => {
+test("refresh with another client_id is invalid_grant", async () => {
   const { db, exchange } = setup();
   const first = ok(exchange());
-  assert.deepEqual(refresh(db, ISS, { refresh_token: first.refresh_token, client_id: "c2" }, 1002), bad);
+  assert.deepEqual(await use(db, first.refresh_token, 1002, "c2"), bad);
 });
 
-test("a spent refresh token with the wrong client_id still revokes the grant", () => {
+test("a spent refresh token with the wrong client_id still revokes the grant", async () => {
   const { db, exchange } = setup();
   const first = ok(exchange());
-  const second = ok(refresh(db, ISS, { refresh_token: first.refresh_token, client_id: "c1" }, 1002));
-  assert.deepEqual(refresh(db, ISS, { refresh_token: first.refresh_token, client_id: "c2" }, 1003), bad);
-  assert.deepEqual(refresh(db, ISS, { refresh_token: second.refresh_token, client_id: "c1" }, 1004), bad);
+  const second = ok(await use(db, first.refresh_token, 1002));
+  assert.deepEqual(await use(db, first.refresh_token, 1003, "c2"), bad);
+  assert.deepEqual(await use(db, second.refresh_token, 1004), bad);
 });
 
-test("refresh token expires after 30 days", () => {
+test("reuse is detected before the user check runs", async () => {
+  const { db, exchange } = setup();
+  const first = ok(exchange());
+  ok(await use(db, first.refresh_token, 1002));
+  let asked = false;
+  const r = await refresh(db, ISS, { refresh_token: first.refresh_token, client_id: "c1" }, async () => { asked = true; return "allowed"; }, 1003);
+  assert.deepEqual(r, bad);
+  assert.equal(asked, false);
+  assert.ok(listGrants(db)[0].revoked_at);
+});
+
+test("a denied refresh revokes the grant", async () => {
   const { db, exchange } = setup();
   const t = ok(exchange()).refresh_token;
-  assert.deepEqual(refresh(db, ISS, { refresh_token: t, client_id: "c1" }, 1001 + 30 * 86400 + 1), bad);
-  assert.ok(refresh(db, ISS, { refresh_token: t, client_id: "c1" }, 1001 + 30 * 86400).ok);
+  assert.deepEqual(await use(db, t, 1002, "c1", "denied"), bad);
+  assert.ok(listGrants(db)[0].revoked_at);
+  assert.deepEqual(await use(db, t, 1003), bad);
 });
 
-test("unknown refresh token is invalid_grant", () => {
+test("a check error fails the refresh but leaves the token and grant usable", async () => {
+  const { db, exchange } = setup();
+  const t = ok(exchange()).refresh_token;
+  assert.deepEqual(await use(db, t, 1002, "c1", "error"), bad);
+  assert.equal(listGrants(db)[0].revoked_at, null);
+  assert.ok((await use(db, t, 1003)).ok);
+});
+
+test("two refreshes racing on one token: one wins, the other revokes the grant", async () => {
+  const { db, exchange } = setup();
+  const t = ok(exchange()).refresh_token;
+  const [a, b] = await Promise.all([use(db, t, 1002), use(db, t, 1002)]);
+  assert.deepEqual([a.ok, b.ok].sort(), [false, true]);
+  assert.ok(listGrants(db)[0].revoked_at);
+});
+
+test("refresh token expires after 30 days", async () => {
+  const { db, exchange } = setup();
+  const t = ok(exchange()).refresh_token;
+  assert.deepEqual(await use(db, t, 1001 + 30 * 86400 + 1), bad);
+  assert.ok((await use(db, t, 1001 + 30 * 86400)).ok);
+});
+
+test("unknown refresh token is invalid_grant", async () => {
   const { db } = setup();
-  assert.deepEqual(refresh(db, ISS, { refresh_token: "nope", client_id: "c1" }, 1002), bad);
+  assert.deepEqual(await use(db, "nope", 1002), bad);
 });
 
 test("codes and refresh tokens are not stored in plain text", () => {
@@ -118,14 +159,14 @@ test("codes and refresh tokens are not stored in plain text", () => {
   assert.ok(!dump.includes(t));
 });
 
-test("revokeGrant stops refresh", () => {
+test("revokeGrant stops refresh", async () => {
   const { db, exchange } = setup();
   const t = ok(exchange()).refresh_token;
   const [g] = listGrants(db);
   assert.equal(g.email, "a@example.com");
   assert.equal(revokeGrant(db, g.id, 1002), true);
   assert.equal(revokeGrant(db, g.id, 1003), false);
-  assert.deepEqual(refresh(db, ISS, { refresh_token: t, client_id: "c1" }, 1004), bad);
+  assert.deepEqual(await use(db, t, 1004), bad);
 });
 
 test("consent is recorded per email, client and resource", () => {

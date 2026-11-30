@@ -7,8 +7,9 @@ One Node process, one SQLite file, no build step. Each module in `src/` is a set
 - `config.ts`: loads and validates the JSON config.
 - `db.ts`: opens SQLite (WAL) and creates the schema.
 - `crypto.ts`: random tokens, SHA-256, constant-time compare, PKCE.
-- `keys.ts`: Ed25519 signing keys, JWKS, access-token signing.
+- `keys.ts`: Ed25519 signing keys, JWKS, JWT signing.
 - `clients.ts`: redirect URI rules, dynamic registration, client ID metadata document fetch.
+- `usercheck.ts`: asks an app whether an email may use it (signs the check JWT and fetches the check URL).
 - `emailcodes.ts`: issues and checks the 6-digit sign-in codes.
 - `mail.ts`: SMTP or file mailer.
 - `ratelimit.ts`: fixed-window in-memory counters.
@@ -16,18 +17,32 @@ One Node process, one SQLite file, no build step. Each module in `src/` is a set
 - `session.ts`: the `sid` cookie and the `sessions` table.
 - `pages.ts`: HTML for the email, code, consent and error pages. Every value is HTML-escaped.
 - `server.ts`: routing, body limits, CSRF, rate limits, the authorize flow, and the request log.
-- `main.ts`: wires config, database, first signing key and mailer, then listens.
-- `kit/resource-server.js`: separate, dependency-free module imported by resource servers to verify access tokens.
+- `main.ts`: wires config, database, first signing key, mailer and user check, then listens.
+- `kit/resource-server.js`: separate, dependency-free module imported by resource servers to verify access tokens and answer user checks.
+
+`createServer` takes the mailer and the user check as arguments so tests can stub both.
 
 ## Data flow
 
 1. `GET /authorize` validates the client and `redirect_uri` before anything that could redirect, then PKCE, resource and scope. The original query string travels through the sign-in forms as the hidden `authz` field. The server re-encodes it and only ever appends it to `/authorize?`, so it cannot point the browser elsewhere.
-2. The email form posts to `/login/email`. `emailcodes.ts` stores a hashed code keyed by the session's ID hash and mails the code without awaiting the send, so allowlisted and unknown addresses answer alike.
+2. The email form posts to `/login/email`. In the background, `emailcodes.ts` asks the app named by `authz`'s resource whether it allows the address and, only if it does, stores a hashed code keyed by the session's ID hash and mails it. The response is sent without waiting for either, so allowed and unknown addresses answer alike, in the same time.
 3. `/login/code` checks the code, replaces the anonymous session with a signed-in one (session fixation guard), and returns to `/authorize`.
-4. `/consent` re-runs the authorize checks on `authz` before recording consent.
-5. `/authorize` then issues a 60-second code. `/token` exchanges it with the PKCE verifier for a JWT access token and an opaque refresh token, and rotates refresh tokens.
+4. With a signed-in session, `/authorize` asks the app again before showing consent or issuing a code. The session lasts 24 hours and may come from signing in for a different app.
+5. `/consent` re-runs the authorize checks on `authz` before recording consent.
+6. `/authorize` then issues a 60-second code. `/token` exchanges it with the PKCE verifier for a JWT access token and an opaque refresh token, and rotates refresh tokens.
+7. A refresh runs reuse detection and the token checks first, then asks the app. The refresh token is spent only after an `allowed` answer, so a check that fails to answer leaves it usable for a retry. The final update requires the token to still be unspent; a refresh that lost a race with another one counts as reuse.
 
 Codes, refresh tokens and session IDs are stored and looked up by an indexed SHA-256 hash, so raw secrets are never compared or stored.
+
+## User lists live in each app
+
+Each app knows who its users are, so the authorization server asks it instead of keeping a list of its own. The check URL is derived from the resource the same way RFC 9728 metadata is, so a new app needs no configuration here. The resource host is already limited to `resourceDomain`, which is the only guard on where the check request goes.
+
+The check JWT is signed with the same key as access tokens, so the app verifies it with the JWKS it already caches. Its header `typ` is `user-check+jwt` rather than `at+jwt`, and `verifyAccessToken` requires `at+jwt`, so a check JWT, which names a user and an audience, can never be replayed as an access token. Both kinds go through one verification function in the kit, parameterized by `typ`.
+
+Any failure to get a clear answer (status, timeout, redirect, bad or oversized body) is `error`, which never grants access. On refresh, `denied` revokes the grant but `error` does not, so an app outage does not log everyone out.
+
+`src/usercheck.ts` derives the check URL itself rather than importing the kit, because deploys copy only `src/` and `deploy/`.
 
 ## Why the kit is plain JavaScript
 

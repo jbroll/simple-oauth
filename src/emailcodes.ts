@@ -2,22 +2,23 @@ import { randomInt } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { now, safeEqual, sha256 } from "./crypto.ts";
 import type { Mailer } from "./mail.ts";
+import type { UserCheck } from "./usercheck.ts";
 
 const CODE_TTL = 600;
 const MAX_ATTEMPTS = 5;
 
 const hashCode = (sessionHash: string, code: string) => sha256(sessionHash + ":" + code);
 
+// Callers must not await this: the response would then reveal whether the app allows the address.
 export async function startEmailLogin(
-  db: DatabaseSync, mailer: Mailer, sessionHash: string, email: string, at = now(),
+  db: DatabaseSync, mailer: Mailer, check: UserCheck, sessionHash: string, email: string, resource: string, at = now(),
 ): Promise<void> {
   email = email.trim().toLowerCase();
-  if (!db.prepare("SELECT 1 FROM users WHERE email = ?").get(email)) return;
+  if ((await check(email, resource)) !== "allowed") return;
   const code = String(randomInt(0, 1e6)).padStart(6, "0");
   db.prepare("INSERT OR REPLACE INTO email_codes (session_hash, email, code_hash, expires_at, attempts) VALUES (?, ?, ?, ?, 0)")
     .run(sessionHash, email, hashCode(sessionHash, code), at + CODE_TTL);
-  // Not awaited: waiting on the send would make allowlisted addresses slower than unknown ones.
-  void mailer(email, "Your sign-in code", `Your sign-in code is ${code}. It expires in 10 minutes.`)
+  await mailer(email, "Your sign-in code", `Your sign-in code is ${code}. It expires in 10 minutes.`)
     .catch(() => console.error(`mail send failed for domain ${email.split("@")[1]}`));
 }
 

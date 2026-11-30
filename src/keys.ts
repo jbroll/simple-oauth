@@ -49,12 +49,14 @@ export function jwks(db: DatabaseSync, at = now()): { keys: Jwk[] } {
 
 const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString("base64url");
 
-export function signAccessToken(
+export function signJwt(db: DatabaseSync, typ: string, claims: object): string {
+  const { kid, privateKey } = activeKey(db);
+  const input = `${b64({ alg: "EdDSA", typ, kid })}.${b64(claims)}`;
+  return `${input}.${sign(null, Buffer.from(input), privateKey).toString("base64url")}`;
+}
+
+export const signAccessToken = (
   db: DatabaseSync,
   claims: { iss: string; sub: string; aud: string; client_id: string; scope: string },
   at = now(),
-): string {
-  const { kid, privateKey } = activeKey(db);
-  const input = `${b64({ alg: "EdDSA", typ: "at+jwt", kid })}.${b64({ ...claims, iat: at, exp: at + ACCESS_TOKEN_TTL })}`;
-  return `${input}.${sign(null, Buffer.from(input), privateKey).toString("base64url")}`;
-}
+): string => signJwt(db, "at+jwt", { ...claims, iat: at, exp: at + ACCESS_TOKEN_TTL });

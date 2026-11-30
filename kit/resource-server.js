@@ -32,12 +32,12 @@ async function publicKey(issuer, kid) {
 
 const decode = (s) => JSON.parse(Buffer.from(s, "base64url").toString());
 
-export async function verifyAccessToken(token, resource, issuer) {
+async function verifyJwt(token, typ, resource, issuer) {
   const parts = token.split(".");
   if (parts.length !== 3) throw new Error("malformed token");
   const [h, p, s] = parts;
   const header = decode(h);
-  if (header.alg !== "EdDSA" || header.typ !== "at+jwt") throw new Error("bad header");
+  if (header.alg !== "EdDSA" || header.typ !== typ) throw new Error("bad header");
   const key = await publicKey(issuer, header.kid);
   if (!verify(null, Buffer.from(`${h}.${p}`), key, Buffer.from(s, "base64url"))) throw new Error("bad signature");
   const claims = decode(p);
@@ -47,10 +47,38 @@ export async function verifyAccessToken(token, resource, issuer) {
   return claims;
 }
 
-export function protectedResourceMetadataUrl(resource) {
+export const verifyAccessToken = (token, resource, issuer) => verifyJwt(token, "at+jwt", resource, issuer);
+
+const bearer = (req) => /^Bearer (\S+)$/i.exec(req.headers.authorization ?? "")?.[1];
+
+const wellKnownUrl = (name, resource) => {
   const u = new URL(resource);
   const path = u.pathname === "/" ? "" : u.pathname;
-  return `${u.origin}/.well-known/oauth-protected-resource${path}${u.search}`;
+  return `${u.origin}/.well-known/${name}${path}${u.search}`;
+};
+
+export const protectedResourceMetadataUrl = (resource) => wellKnownUrl("oauth-protected-resource", resource);
+
+export const userCheckUrl = (resource) => wellKnownUrl("oauth-user-check", resource);
+
+// Returns true once the request is its own; the reply is sent after the JWT verifies.
+export function userCheckHandler({ resource, issuer, isAllowed }) {
+  const path = new URL(userCheckUrl(resource)).pathname;
+  return (req, res) => {
+    if (new URL(req.url ?? "/", "http://x").pathname !== path) return false;
+    (async () => {
+      let claims;
+      try {
+        claims = await verifyJwt(bearer(req) ?? "", "user-check+jwt", resource, issuer);
+      } catch {
+        res.writeHead(401).end();
+        return;
+      }
+      const allowed = (await isAllowed(claims.sub)) === true;
+      res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ allowed }));
+    })().catch(() => res.writeHead(500).end());
+    return true;
+  };
 }
 
 export function protectedResourceHandler({ resource, issuer, scopes }) {
@@ -70,10 +98,10 @@ export function protectedResourceHandler({ resource, issuer, scopes }) {
 }
 
 export async function requireBearer(req, res, { resource, issuer }) {
-  const m = /^Bearer (\S+)$/i.exec(req.headers.authorization ?? "");
-  if (m) {
+  const token = bearer(req);
+  if (token) {
     try {
-      return await verifyAccessToken(m[1], resource, issuer);
+      return await verifyAccessToken(token, resource, issuer);
     } catch {}
   }
   res.writeHead(401, { "WWW-Authenticate": `Bearer resource_metadata="${protectedResourceMetadataUrl(resource)}"` });

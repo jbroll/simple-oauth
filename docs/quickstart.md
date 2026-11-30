@@ -26,10 +26,9 @@ Edit `config.json` for local use:
 
 The file mailer appends each sign-in code to `data/outbox.txt` instead of sending mail.
 
-## 2. Allow a user and start the server
+## 2. Start the server
 
 ```
-npm run admin -- users add you@example.com
 npm start
 ```
 
@@ -38,8 +37,10 @@ npm start
 In another terminal:
 
 ```
-ISSUER=http://127.0.0.1:9000 RESOURCE=http://127.0.0.1:9100/mcp PORT=9100 node examples/stub-mcp.ts
+ALLOWED_USERS=you@example.com ISSUER=http://127.0.0.1:9000 RESOURCE=http://127.0.0.1:9100/mcp PORT=9100 node examples/stub-mcp.ts
 ```
+
+Each app keeps its own user list. `ALLOWED_USERS` (comma separated) is the stub's: the auth server asks the stub at `http://127.0.0.1:9100/.well-known/oauth-user-check/mcp` before it sends a code.
 
 Without a token it answers `401` with a `WWW-Authenticate: Bearer resource_metadata="..."` header pointing at its metadata:
 

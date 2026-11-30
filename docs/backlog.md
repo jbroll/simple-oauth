@@ -2,7 +2,7 @@
 
 ## Deployment
 
-- Wire the real `https://code.rkroll.com/mcp` server to the kit (`simple-oauth/kit`).
+- Wire the real `https://code.rkroll.com/mcp` server to the kit (`simple-oauth/kit`), including `userCheckHandler`. Until code.rkroll.com serves `/.well-known/oauth-user-check/mcp`, nobody can sign in to it.
 - Test the claude.ai custom connector against the deployment.
 - Find out whether claude.ai sends the `resource` parameter in the interactive flow. The spec requires it, and `/authorize` rejects requests without it.
 
@@ -17,7 +17,7 @@
 - `[::1]` is honored by `redirectMatches` but refused by `redirectAllowed`. Make them agree.
 - Oversized request bodies are drained, not destroyed.
 - emailcodes logs through `console.error`, not the server's injected log.
-- `users remove` leaves consents and is not in a transaction. Revoking or removing an unknown client or user exits 0 silently.
+- Revoking an unknown client exits 0 silently.
 - The stub MCP server answers unknown notifications with 200 and an error instead of 202.
 
 ## Tests
@@ -29,4 +29,4 @@
 - 413 on form POST.
 - `trustProxy` client IP.
 - 429 on verify and register.
-- Admin extra arguments and unknown email.
+- Admin extra arguments.

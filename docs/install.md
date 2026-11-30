@@ -71,15 +71,17 @@ Admin on the server:
 ```
 ssh john@rkr-blog.rkroll.com
 cd /opt/simple-auth
-sudo -u www-data env SIMPLE_OAUTH_CONFIG=deploy/config.json node src/admin.ts users list
+sudo -u www-data env SIMPLE_OAUTH_CONFIG=deploy/config.json node src/admin.ts grants list
 ```
+
+Who may sign in is up to each app, through its [user check](user-manual.md#user-check) endpoint, not the admin CLI.
 
 Logs: `sudo journalctl -u simple-auth`.
 
 ## Data
 
-All state is the SQLite file at `dbPath`, which runs in WAL mode: copy the `-wal` and `-shm` files with it, or take a consistent copy with `sqlite3 oauth.db ".backup copy.db"`. It holds the allowlist, clients, grants, hashed refresh tokens and the signing keys. Losing it signs everyone out and invalidates issued tokens. Protect backups like the config.
+All state is the SQLite file at `dbPath`, which runs in WAL mode: copy the `-wal` and `-shm` files with it, or take a consistent copy with `sqlite3 oauth.db ".backup copy.db"`. It holds clients, consents, grants, hashed refresh tokens and the signing keys. Losing it signs everyone out and invalidates issued tokens. Protect backups like the config.
 
 ## Upgrade
 
-Pull the new code, run `npm install`, restart. The schema is created on start if it is missing.
+Pull the new code, run `npm install`, restart. The schema is created on start if it is missing. Databases from before per-app user lists keep an unused `users` table.

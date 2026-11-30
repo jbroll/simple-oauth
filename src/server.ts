@@ -10,6 +10,7 @@ import type { Mailer } from "./mail.ts";
 import { codePage, consentPage, emailPage, errorPage } from "./pages.ts";
 import { RateLimiter } from "./ratelimit.ts";
 import { endSession, getSession, newSession, type Session } from "./session.ts";
+import type { UserCheck } from "./usercheck.ts";
 
 const MAX_BODY = 16_384;
 const HOUR = 3600;
@@ -51,7 +52,9 @@ async function readBody(req: IncomingMessage): Promise<string | null> {
   return size > MAX_BODY ? null : Buffer.concat(chunks).toString("utf8");
 }
 
-export function createServer(cfg: Config, db: DatabaseSync, mailer: Mailer, log: (line: string) => void = console.log): http.Server {
+export function createServer(
+  cfg: Config, db: DatabaseSync, mailer: Mailer, userCheck: UserCheck, log: (line: string) => void = console.log,
+): http.Server {
   const limits = {
     emailAddress: new RateLimiter(5, HOUR),
     emailIp: new RateLimiter(20, HOUR),
@@ -97,6 +100,10 @@ export function createServer(cfg: Config, db: DatabaseSync, mailer: Mailer, log:
     const a = v.ok;
     const session = getSession(db, req);
     if (!session?.email) return html(res, 200, emailPage((session ?? newSession(db, res, null)).csrf, authz));
+    // The 24 h session may come from signing in for a different app.
+    if ((await userCheck(session.email, a.resource)) !== "allowed") {
+      return redirect(res, 302, back(a.redirect_uri, { error: "access_denied", state: a.state }));
+    }
     if (!hasConsent(db, session.email, a.client.client_id, a.resource)) {
       return html(res, 200, consentPage(session.csrf, authz, {
         clientName: a.client.client_name ?? a.client.client_id,
@@ -148,7 +155,7 @@ export function createServer(cfg: Config, db: DatabaseSync, mailer: Mailer, log:
       grantType === "authorization_code"
         ? exchangeAuthCode(db, cfg.issuer, { code: g("code"), client_id: g("client_id"), redirect_uri: g("redirect_uri"), code_verifier: g("code_verifier") })
         : grantType === "refresh_token"
-          ? refresh(db, cfg.issuer, { refresh_token: g("refresh_token"), client_id: g("client_id") })
+          ? await refresh(db, cfg.issuer, { refresh_token: g("refresh_token"), client_id: g("client_id") }, userCheck)
           : { ok: false, error: "unsupported_grant_type" };
     return r.ok ? send(200, r.body) : send(400, { error: r.error });
   }
@@ -198,11 +205,14 @@ export function createServer(cfg: Config, db: DatabaseSync, mailer: Mailer, log:
         const f = await formPost(req, res);
         if (!f) return;
         const email = (f.form.get("email") ?? "").trim().toLowerCase();
+        const v = await validate(new URLSearchParams(f.authz));
         // Over the limit the page is unchanged, so it reveals nothing about the address.
-        if (email && limits.emailIp.hit(clientIp(req)) && limits.emailAddress.hit(email)) {
-          await startEmailLogin(db, mailer, f.session.idHash, email);
+        if ("ok" in v && email && limits.emailIp.hit(clientIp(req)) && limits.emailAddress.hit(email)) {
+          // Not awaited: the response must not wait on the app's answer or the send.
+          void startEmailLogin(db, mailer, userCheck, f.session.idHash, email, v.ok.resource)
+            .catch((e) => log(`error sign-in mail ${e instanceof Error ? e.name : "unknown"}`));
         }
-        return codeForm(res, 200, f);
+        return html(res, 200, codePage(f.session.csrf, f.authz), "ok" in v ? v.ok.redirect_uri : undefined);
       }
       case "POST /login/code": {
         const f = await formPost(req, res);

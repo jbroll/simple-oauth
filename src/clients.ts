@@ -91,7 +91,7 @@ for (const [net, prefix] of [["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10]
 for (const [net, prefix] of [["::", 128], ["::1", 128], ["fc00::", 7], ["fe80::", 10]] as const)
   blocked.addSubnet(net, prefix, "ipv6");
 
-const readCapped = async (res: Response): Promise<string | null> => {
+export const readCapped = async (res: Response, max: number): Promise<string | null> => {
   if (!res.body) return null;
   const reader = res.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -100,7 +100,7 @@ const readCapped = async (res: Response): Promise<string | null> => {
     const { done, value } = await reader.read();
     if (done) break;
     size += value.byteLength;
-    if (size > MAX_METADATA_BYTES) {
+    if (size > max) {
       await reader.cancel();
       return null;
     }
@@ -124,7 +124,7 @@ const fetchMetadata = async (clientId: string, fetchImpl: typeof fetch, lookup: 
   if (addresses.some((a) => blocked.check(a.address, a.family === 6 ? "ipv6" : "ipv4"))) fail("blocked-address");
   const res = await fetchImpl(clientId, { redirect: "error", signal });
   if (!res.ok) fail("http-status");
-  const text = await readCapped(res);
+  const text = await readCapped(res, MAX_METADATA_BYTES);
   if (text === null) return fail("too-large");
   const doc = (() => {
     try {
@@ -139,6 +139,13 @@ const fetchMetadata = async (clientId: string, fetchImpl: typeof fetch, lookup: 
   ) fail("invalid-document");
   const client_name = typeof doc.client_name === "string" ? doc.client_name : undefined;
   return { client_id: clientId, client_name, redirect_uris: doc.redirect_uris, metadataHost: u.host };
+};
+
+// Races the abort too, so a fetch that ignores its signal still gives up.
+export const withTimeout = <T>(run: (signal: AbortSignal) => Promise<T>, ms: number): Promise<T> => {
+  const signal = AbortSignal.timeout(ms);
+  const aborted = new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+  return Promise.race([run(signal), aborted]);
 };
 
 const REASONS = new Set(["dns", "blocked-address", "http-status", "too-large", "bad-json", "invalid-document", "bad-url"]);
@@ -157,10 +164,7 @@ export const resolveClient = async (
   timeoutMs = 5000,
 ): Promise<Client | null> => {
   if (clientId.startsWith("https://")) {
-    const signal = AbortSignal.timeout(timeoutMs);
-    // Race the abort too, so a fetch that ignores its signal still gives up.
-    const aborted = new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
-    return Promise.race([fetchMetadata(clientId, fetchImpl, lookup, signal), aborted]).catch((err) => {
+    return withTimeout((signal) => fetchMetadata(clientId, fetchImpl, lookup, signal), timeoutMs).catch((err) => {
       logFailure(clientId, err);
       return null;
     });

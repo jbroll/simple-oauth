@@ -8,6 +8,7 @@ import type { Config } from "../src/config.ts";
 import { openDb } from "../src/db.ts";
 import { pkceS256, randomToken } from "../src/crypto.ts";
 import { createServer } from "../src/server.ts";
+import type { CheckResult } from "../src/usercheck.ts";
 import { verifyAccessToken } from "../kit/resource-server.js";
 
 const RESOURCE = "https://code.rkroll.com/mcp";
@@ -16,18 +17,23 @@ const VERIFIER = randomToken(48);
 
 async function setup(t: TestContext) {
   const db = openDb(join(mkdtempSync(join(tmpdir(), "so-")), "db.sqlite"));
-  db.prepare("INSERT INTO users (email, created_at) VALUES (?, ?)").run("a@example.com", 0);
   const sent: { to: string; text: string }[] = [];
   const logs: string[] = [];
   const cfg: Config = {
     issuer: "", host: "127.0.0.1", port: 0, dbPath: "", resourceDomain: "rkroll.com", scopes: ["mcp"], trustProxy: false,
     mail: { transport: "file", from: "x@example.com", path: "unused" },
   };
-  const server = createServer(cfg, db, async (to, _subject, text) => { sent.push({ to, text }); }, (l) => logs.push(l));
+  // Tests replace `answer` to change what the app says about a user.
+  const app = {
+    answer: (email: string, _resource: string): CheckResult | Promise<CheckResult> => (email === "a@example.com" ? "allowed" : "denied"),
+  };
+  const server = createServer(
+    cfg, db, async (to, _subject, text) => { sent.push({ to, text }); }, async (e, r) => app.answer(e, r), (l) => logs.push(l),
+  );
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   t.after(() => { server.closeAllConnections(); server.close(); });
   cfg.issuer = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  return { base: cfg.issuer, db, sent, logs };
+  return { base: cfg.issuer, db, sent, logs, app };
 }
 
 // Node fetch has no cookie jar; this one keeps `sid` and sends it even over http, ignoring `Secure`.
@@ -220,8 +226,9 @@ test("/login/email without a CSRF token or with another session's is 403", async
   assert.equal(sent.length, 0);
 });
 
-test("a non-allowlisted email gets the same response as an allowlisted one, and no mail", async (t) => {
-  const { base, sent } = await setup(t);
+test("a denied email gets the same response as an allowed one, and no mail; a check error sends none either", async (t) => {
+  const { base, sent, app } = await setup(t);
+  app.answer = (email) => (email === "a@example.com" ? "allowed" : email === "e@example.com" ? "error" : "denied");
   const q = authzParams(await register(base)).toString();
   const submit = async (email: string) => {
     const b = browser(base);
@@ -230,9 +237,69 @@ test("a non-allowlisted email gets the same response as an allowlisted one, and 
     return { status: res.status, html: (await res.text()).replace(csrf, "") };
   };
   const known = await submit("a@example.com");
-  const unknown = await submit("z@example.com");
-  assert.deepEqual(unknown, known);
+  assert.deepEqual(await submit("z@example.com"), known);
+  assert.deepEqual(await submit("e@example.com"), known);
   assert.deepEqual(sent.map((m) => m.to), ["a@example.com"]);
+});
+
+test("the email response does not wait for the app's answer", async (t) => {
+  const { base, sent, app } = await setup(t);
+  const q = authzParams(await register(base)).toString();
+  const b = browser(base);
+  const csrf = csrfOf(await (await b(`/authorize?${q}`)).text());
+  app.answer = () => new Promise(() => {});
+  const res = await b("/login/email", post({ csrf, email: "a@example.com", authz: q }));
+  assert.equal(res.status, 200);
+  assert.match(await res.text(), /action="\/login\/code"/);
+  assert.equal(sent.length, 0);
+});
+
+test("a signed-in user the second app denies is sent back with access_denied", async (t) => {
+  const { base, sent, app } = await setup(t);
+  const clientId = await register(base);
+  const { b } = await toConsent(base, sent, authzParams(clientId).toString());
+  app.answer = (email, resource) => (resource === RESOURCE && email === "a@example.com" ? "allowed" : "denied");
+  const p = authzParams(clientId);
+  p.set("resource", "https://other.rkroll.com/mcp");
+  const res = await b(`/authorize?${p}`);
+  assert.equal(res.status, 302);
+  const cb = new URL(res.headers.get("location")!);
+  assert.equal(cb.origin + cb.pathname, REDIRECT);
+  assert.equal(cb.searchParams.get("error"), "access_denied");
+  assert.equal(cb.searchParams.get("state"), "xyz");
+});
+
+// Signs in, consents, and exchanges the code; returns the refresh token.
+async function tokens(base: string, sent: { text: string }[]) {
+  const clientId = await register(base);
+  const q = authzParams(clientId).toString();
+  const { b, html } = await toConsent(base, sent, q);
+  await b("/consent", post({ csrf: csrfOf(html), authz: q, decision: "approve" }));
+  const code = new URL((await b(`/authorize?${q}`)).headers.get("location")!).searchParams.get("code")!;
+  const res = await token(base, { grant_type: "authorization_code", code, client_id: clientId, redirect_uri: REDIRECT, code_verifier: VERIFIER });
+  return { clientId, refresh_token: ((await res.json()) as { refresh_token: string }).refresh_token };
+}
+
+const revokedAt = (db: ReturnType<typeof openDb>) => db.prepare("SELECT revoked_at FROM grants").get()!.revoked_at;
+
+test("refresh after the app starts denying is invalid_grant and revokes the grant", async (t) => {
+  const { base, db, sent, app } = await setup(t);
+  const { clientId, refresh_token } = await tokens(base, sent);
+  app.answer = () => "denied";
+  const res = await token(base, { grant_type: "refresh_token", refresh_token, client_id: clientId });
+  assert.equal(res.status, 400);
+  assert.deepEqual(await res.json(), { error: "invalid_grant" });
+  assert.notEqual(revokedAt(db), null);
+});
+
+test("refresh during a check error is invalid_grant and leaves the grant", async (t) => {
+  const { base, db, sent, app } = await setup(t);
+  const { clientId, refresh_token } = await tokens(base, sent);
+  app.answer = () => "error";
+  const res = await token(base, { grant_type: "refresh_token", refresh_token, client_id: clientId });
+  assert.equal(res.status, 400);
+  assert.deepEqual(await res.json(), { error: "invalid_grant" });
+  assert.equal(revokedAt(db), null);
 });
 
 test("/token with a JSON body is invalid_request", async (t) => {

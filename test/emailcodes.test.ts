@@ -5,57 +5,67 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDb } from "../src/db.ts";
 import { startEmailLogin, verifyEmailCode } from "../src/emailcodes.ts";
-import { createMailer } from "../src/mail.ts";
+import { createMailer, type Mailer } from "../src/mail.ts";
+import type { UserCheck } from "../src/usercheck.ts";
+
+const RESOURCE = "https://code.example.com/mcp";
 
 const setup = () => {
   const dir = mkdtempSync(join(tmpdir(), "so-"));
   const db = openDb(join(dir, "db.sqlite"));
-  db.prepare("INSERT INTO users (email, created_at) VALUES (?, ?)").run("a@example.com", 0);
   const sent: { to: string; subject: string; text: string }[] = [];
   const mailer = async (to: string, subject: string, text: string) => { sent.push({ to, subject, text }); };
+  const asked: string[][] = [];
+  const check: UserCheck = async (email, resource) => {
+    asked.push([email, resource]);
+    return email === "a@example.com" ? "allowed" : email === "e@example.com" ? "error" : "denied";
+  };
+  const start = (session: string, email: string, m: Mailer = mailer) => startEmailLogin(db, m, check, session, email, RESOURCE, 1000);
   const codeOf = () => sent.at(-1)!.text.match(/\b\d{6}\b/)![0];
-  return { dir, db, sent, mailer, codeOf };
+  return { dir, db, sent, asked, start, codeOf };
 };
 
-test("allowlisted email gets one mail with a 6-digit code", async () => {
-  const { db, sent, mailer } = setup();
-  await startEmailLogin(db, mailer, "s1", " A@Example.com ", 1000);
+test("an allowed email gets one mail with a 6-digit code", async () => {
+  const { sent, asked, start } = setup();
+  await start("s1", " A@Example.com ");
+  assert.deepEqual(asked, [["a@example.com", RESOURCE]]);
   assert.equal(sent.length, 1);
   assert.equal(sent[0].to, "a@example.com");
   assert.match(sent[0].text, /\b\d{6}\b/);
 });
 
-test("unknown email gets no mail and no row", async () => {
-  const { db, sent, mailer } = setup();
-  await startEmailLogin(db, mailer, "s1", "x@example.com", 1000);
+test("a denied or errored email gets no mail and no row", async () => {
+  const { db, sent, start } = setup();
+  await start("s1", "x@example.com");
+  await start("s2", "e@example.com");
   assert.equal(sent.length, 0);
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM email_codes").get()!.n, 0);
 });
 
 test("correct code returns the email once", async () => {
-  const { db, mailer, codeOf } = setup();
-  await startEmailLogin(db, mailer, "s1", "a@example.com", 1000);
+  const { db, start, codeOf } = setup();
+  await start("s1", "a@example.com");
   const code = codeOf();
   assert.equal(verifyEmailCode(db, "s1", code, 1001), "a@example.com");
   assert.equal(verifyEmailCode(db, "s1", code, 1002), null);
 });
 
 test("code from another session fails", async () => {
-  const { db, mailer, codeOf } = setup();
-  await startEmailLogin(db, mailer, "s1", "a@example.com", 1000);
+  const { db, start, codeOf } = setup();
+  await start("s1", "a@example.com");
   assert.equal(verifyEmailCode(db, "s2", codeOf(), 1001), null);
 });
 
 test("expired code returns null and deletes the row", async () => {
-  const { db, mailer, codeOf } = setup();
-  await startEmailLogin(db, mailer, "s1", "a@example.com", 1000);
+  const { db, start, codeOf } = setup();
+  await start("s1", "a@example.com");
   assert.equal(verifyEmailCode(db, "s1", codeOf(), 1601), null);
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM email_codes").get()!.n, 0);
 });
 
 test("five wrong codes burn the row, even for the right code", async () => {
-  const { db, mailer, codeOf } = setup();
-  await startEmailLogin(db, mailer, "s1", "a@example.com", 1000);
+  const { db, start, codeOf } = setup();
+  await start("s1", "a@example.com");
   const code = codeOf();
   const wrong = code === "000000" ? "111111" : "000000";
   for (let i = 0; i < 4; i++) assert.equal(verifyEmailCode(db, "s1", wrong, 1001), null);
@@ -65,27 +75,26 @@ test("five wrong codes burn the row, even for the right code", async () => {
 });
 
 test("a new login replaces the previous row for the session", async () => {
-  const { db, mailer } = setup();
-  await startEmailLogin(db, mailer, "s1", "a@example.com", 1000);
-  await startEmailLogin(db, mailer, "s1", "a@example.com", 1000);
+  const { db, start } = setup();
+  await start("s1", "a@example.com");
+  await start("s1", "a@example.com");
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM email_codes").get()!.n, 1);
 });
 
 test("the row never holds the code in plain text", async () => {
-  const { db, mailer, codeOf } = setup();
-  await startEmailLogin(db, mailer, "s1", "a@example.com", 1000);
+  const { db, start, codeOf } = setup();
+  await start("s1", "a@example.com");
   const row = db.prepare("SELECT * FROM email_codes").get()!;
   assert.ok(!JSON.stringify(row).includes(codeOf()));
 });
 
 test("mail failure is swallowed and does not log the code", async () => {
-  const { db } = setup();
+  const { start } = setup();
   const logged: string[] = [];
   const orig = console.error;
   console.error = (...a: unknown[]) => { logged.push(a.join(" ")); };
   try {
-    await startEmailLogin(db, async () => { throw new Error("boom"); }, "s1", "a@example.com", 1000);
-    await new Promise((r) => setImmediate(r));
+    await start("s1", "a@example.com", async () => { throw new Error("boom"); });
   } finally {
     console.error = orig;
   }

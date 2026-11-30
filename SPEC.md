@@ -1,15 +1,15 @@
 # simple-oauth spec
 
-One OAuth 2.1 authorization server for RKRoll services. Sign-in is a 6-digit code emailed to an allowlisted address. The first client is a Claude custom connector for the code.rkroll.com draft tools.
+One OAuth 2.1 authorization server for RKRoll services. Sign-in is a 6-digit code emailed to an address the app being signed in to allows. The first client is a Claude custom connector for the code.rkroll.com draft tools.
 
 ## Scope
-- Single operator, a short allowlist of email addresses.
+- Single operator. Each app keeps its own list of allowed email addresses; the authorization server keeps none.
 - Authorization server only. Each service validates tokens itself.
 - Out of scope: passwords, social login, SCIM, LDAP, multiple nodes.
 
 ## Stack
 - TypeScript on Node, plain ESM, minimal dependencies.
-- One SQLite file for users, clients, codes, grants and keys.
+- One SQLite file for clients, codes, grants and keys.
 - Mail through an existing SMTP relay.
 - Runs behind the existing reverse proxy, which terminates TLS.
 - Assumed host: auth.rkroll.com. Confirm before deploying.
@@ -22,13 +22,14 @@ Authorize. GET /authorize:
 2. Match redirect_uri exactly against the client's list.
 3. Require PKCE with S256.
 4. Require a resource parameter (RFC 8707) that is an https URL on rkroll.com or a subdomain, so new services need no change here.
-5. Without a browser session, show the email form. Send the code, then show the code form.
-6. The first time a client asks for a resource, show a consent page that names both.
-7. Redirect back with code and state.
+5. Without a browser session, show the email form. Send the code if the app allows the address (see User check), then show the code form.
+6. With a session, ask the app whether the signed-in email may use it. If not, or if the app does not answer, redirect back with error=access_denied and state.
+7. The first time a client asks for a resource, show a consent page that names both.
+8. Redirect back with code and state.
 
 Token. POST /token, form-encoded only:
 - authorization_code with code_verifier. Codes are single use and expire after 60 seconds.
-- refresh_token with rotation. Reusing a rotated refresh token revokes the whole grant.
+- refresh_token with rotation. Reusing a rotated refresh token revokes the whole grant. After the token checks pass, ask the app about the grant's email: denied revokes the grant, no answer fails the refresh and leaves the grant.
 - Return invalid_grant for any bad, expired or reused code or token.
 
 Register. POST /register (RFC 7591), open, public clients only (auth method none). Allowed redirect URIs:
@@ -39,7 +40,13 @@ Rate limited per IP.
 
 Keys. GET /jwks.json.
 
-Admin. A CLI only, no web admin. It adds and removes users, lists and revokes clients and grants, and rotates the signing key.
+Admin. A CLI only, no web admin. It lists and revokes clients and grants, and rotates the signing key.
+
+## User check
+Each app (resource) decides who may use it. The check URL inserts /.well-known/oauth-user-check between the resource's origin and path, as RFC 9728 does: https://code.rkroll.com/mcp checks at https://code.rkroll.com/.well-known/oauth-user-check/mcp.
+- The authorization server sends GET with Authorization: Bearer <check JWT>. The JWT has header typ user-check+jwt, claims iss, aud (the resource), sub (the email), iat and exp (iat + 60), and is signed with the current signing key.
+- The app answers 200 {"allowed": true|false}, or 401 for a bad check JWT.
+- No redirects, 5-second timeout, 1 KB body cap. Anything other than a 200 with a boolean allowed counts as no answer, which never grants access.
 
 ## Tokens
 - Access tokens: JWTs signed with EdDSA or ES256, valid for 15 minutes. Claims: iss, sub, aud set to the resource URL, client_id, scope, exp.
@@ -48,7 +55,7 @@ Admin. A CLI only, no web admin. It adds and removes users, lists and revokes cl
 ## Email codes
 - Six digits, valid for 10 minutes, single use, at most 5 attempts, stored hashed.
 - Rate limited per address and per IP.
-- The response is the same whether or not an address is on the allowlist. Codes go only to allowlisted addresses.
+- The response, and its timing, is the same whether or not the app allows an address. Codes go only to allowed addresses.
 
 ## Browser session
 The session cookie is HttpOnly, Secure and SameSite=Lax, and lasts 24 hours. Forms carry CSRF tokens.
@@ -58,6 +65,7 @@ A small module that each service imports:
 - verifyAccessToken(token, resource) checks the signature against the JWKS, iss, aud and exp.
 - A handler serves /.well-known/oauth-protected-resource (RFC 9728), with resource equal to the exact MCP URL and authorization_servers set to the issuer.
 - Unauthenticated requests get a 401 with WWW-Authenticate: Bearer resource_metadata="<url>".
+- A handler answers the user check from the app's own list.
 
 ## Security
 - No open redirects.

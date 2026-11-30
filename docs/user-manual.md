@@ -44,12 +44,27 @@ If check 1 or 2 fails, the browser gets a `400` error page and is never redirect
 
 Then:
 
-1. Without a signed-in session, the browser gets an email form. Submitting it shows a code form. The page is the same whether or not the address is on the allowlist, and only allowlisted addresses receive a code. Codes have 6 digits, last 10 minutes, and allow 5 attempts.
+1. Without a signed-in session, the browser gets an email form. Submitting it shows a code form. The page is the same whether or not the app allows the address, and is sent before the app is asked. Only addresses the app allows receive a code (see [User check](#user-check)). Codes have 6 digits, last 10 minutes, and allow 5 attempts.
 2. A correct code ends the anonymous session and starts a new signed-in one, then returns to `/authorize`.
-3. The first time an email approves a client for a resource, a consent page names the client (its `client_name`, and the metadata document's host or "registered client"), the resource, the email, and the host it will return to. Deny redirects with `error=access_denied`.
-4. With a session and consent, the browser is redirected to `redirect_uri` with `code`, `state` and `iss` (RFC 9207, equal to `issuer`).
+3. With a signed-in session, the app is asked whether the email may use it. If it says no or does not answer, the browser is redirected to `redirect_uri` with `error=access_denied`, `state` and `iss`. This covers a session started for a different app.
+4. The first time an email approves a client for a resource, a consent page names the client (its `client_name`, and the metadata document's host or "registered client"), the resource, the email, and the host it will return to. Deny redirects with `error=access_denied`.
+5. With a session and consent, the browser is redirected to `redirect_uri` with `code`, `state` and `iss` (RFC 9207, equal to `issuer`).
 
 The session cookie `sid` is `HttpOnly; Secure; SameSite=Lax`, lasts 24 hours, and holds a random ID whose SHA-256 hash is the database key. Every form carries a CSRF token tied to the session; a missing or wrong token is `403`. Pages are sent with `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` and `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self'`. The code and consent pages also list the validated `redirect_uri` origin in `form-action`, because browsers apply it to the redirects that follow a form post, and those end at the client.
+
+## User check
+
+Each app keeps its own list of who may use it. The server asks the app at its check URL, which inserts `/.well-known/oauth-user-check` between the resource's origin and path: `https://code.rkroll.com/mcp` is checked at `https://code.rkroll.com/.well-known/oauth-user-check/mcp`, and a resource with path `/` at `https://code.rkroll.com/.well-known/oauth-user-check`.
+
+The request is `GET` with `Authorization: Bearer <check JWT>` and no body. The JWT is signed with the server's current key (so it verifies against `jwks.json`), has header `alg` `EdDSA`, `typ` `user-check+jwt` and `kid`, and claims `iss` (the issuer), `aud` (the resource), `sub` (the email), `iat` and `exp` (`iat` + 60). The app answers `200` with `{"allowed": true}` or `{"allowed": false}`, or `401` if the JWT does not verify.
+
+The server does not follow redirects, gives up after 5 seconds, and reads at most 1 KB. Any other status, a timeout, a redirect, a body that is not JSON, an `allowed` that is not a boolean, or an oversized body counts as no answer, and is logged as `user check failed host=<host> reason=<reason>` with reason `http-status`, `timeout`, `fetch-error`, `bad-json`, `bad-answer` or `too-large`. The email, code and JWT are never logged.
+
+The app is asked:
+
+- after the email form, before a code is sent. Only `allowed` sends one.
+- on `/authorize` with a signed-in session, before consent or a code. Anything but `allowed` redirects with `access_denied`.
+- on each refresh, after the refresh token itself checks out. `denied` revokes the grant; no answer fails the refresh with `invalid_grant` but leaves the grant and refresh token usable.
 
 ## Rate limits
 
@@ -86,9 +101,9 @@ An authorization code is single use and expires after 60 seconds. Exchanging it 
 
 A successful exchange or refresh returns `access_token`, `token_type` `Bearer`, `expires_in` `900`, `refresh_token` and `scope`. Access token claims are `iss`, `sub` (the email), `aud` (the resource URL), `client_id`, `scope`, `iat` and `exp`.
 
-Refresh tokens are opaque, valid for 30 days, and rotated on every use: each refresh returns a new one and spends the old one. Presenting a spent refresh token revokes the whole grant. A refresh token works only for the client it was issued to.
+Refresh tokens are opaque, valid for 30 days, and rotated on every use: each refresh returns a new one and spends the old one. Presenting a spent refresh token revokes the whole grant. A refresh token works only for the client it was issued to. Each refresh also asks the app whether the grant's email may still use it.
 
-A bad, unknown, expired, reused or revoked code or refresh token is `invalid_grant`. A missing parameter is `invalid_request`. Codes and refresh tokens are stored only as SHA-256 hashes.
+A bad, unknown, expired, reused or revoked code or refresh token is `invalid_grant`, as is a refresh the app denies or does not answer. A missing parameter is `invalid_request`. Codes and refresh tokens are stored only as SHA-256 hashes.
 
 Consent is remembered per email, client and resource. Revoking a client's grants also forgets its consents.
 
@@ -98,14 +113,16 @@ Consent is remembered per email, client and resource. Revoking a client's grants
 
 ```js
 import { createServer } from "node:http";
-import { protectedResourceHandler, requireBearer } from "simple-oauth/kit";
+import { protectedResourceHandler, requireBearer, userCheckHandler } from "simple-oauth/kit";
 
 const resource = "https://code.rkroll.com/mcp";
 const issuer = "https://auth.rkroll.com";
+const users = new Set(["you@example.com"]);
 const metadata = protectedResourceHandler({ resource, issuer, scopes: ["mcp"] });
+const userCheck = userCheckHandler({ resource, issuer, isAllowed: (email) => users.has(email) });
 
 createServer(async (req, res) => {
-  if (metadata(req, res)) return;
+  if (metadata(req, res) || userCheck(req, res)) return;
   const claims = await requireBearer(req, res, { resource, issuer });
   if (!claims) return;
   res.end(`hello ${claims.sub}`);
@@ -115,6 +132,8 @@ createServer(async (req, res) => {
 - `verifyAccessToken(token, resource, issuer)` resolves to the token's claims (`iss`, `sub`, `aud`, `client_id`, `scope`, `iat`, `exp`) or throws. It requires header `alg` `EdDSA` and `typ` `at+jwt`, a valid signature, `iss` equal to `issuer`, `aud` equal to `resource`, and `exp` no more than 30 seconds in the past. Keys come from `${issuer}/jwks.json`, cached for 10 minutes. A token with an unknown `kid` triggers a refetch, at most once every 30 seconds per issuer.
 - `protectedResourceMetadataUrl(resource)` returns the RFC 9728 metadata URL: `https://code.rkroll.com/mcp` gives `https://code.rkroll.com/.well-known/oauth-protected-resource/mcp`.
 - `protectedResourceHandler({ resource, issuer, scopes })` returns `(req, res) => boolean`. It answers requests for that metadata path and for `/.well-known/oauth-protected-resource` with `{ resource, authorization_servers: [issuer], scopes_supported, bearer_methods_supported: ["header"] }`, and returns `false` for any other path.
+- `userCheckUrl(resource)` returns the [user check](#user-check) URL: `https://code.rkroll.com/mcp` gives `https://code.rkroll.com/.well-known/oauth-user-check/mcp`.
+- `userCheckHandler({ resource, issuer, isAllowed })` returns `(req, res) => boolean`. It returns `false` for any path but the check URL's. For that path it returns `true` and answers asynchronously: it verifies the bearer check JWT (`alg` `EdDSA`, `typ` `user-check+jwt`, signature against the cached JWKS, `iss`, `aud` equal to `resource`, `exp` with the same 30-second skew), sends `401` if that fails, and otherwise calls `isAllowed(email)` (which may return a boolean or a promise of one) and sends `200` `{"allowed": <boolean>}`. If `isAllowed` throws, it sends `500`. Emails arrive lowercased.
 - `requireBearer(req, res, { resource, issuer })` resolves to the claims of a valid `Authorization: Bearer` token. Otherwise it sends `401` with `WWW-Authenticate: Bearer resource_metadata="<metadata URL>"` and resolves to `null`. Tokens in the query string are ignored.
 
 Access tokens are EdDSA (Ed25519) JWTs valid for 900 seconds. A rotated signing key stays in the JWKS for 900 seconds so tokens it signed still verify.
@@ -123,9 +142,8 @@ Access tokens are EdDSA (Ed25519) JWTs valid for 900 seconds. A rotated signing 
 
 `npm run admin -- <command>` (or `simple-oauth-admin <command>` when installed) reads the same config file as the server and works on its database. Output is tab-separated lines. Exit code 0 on success, 1 when a grant ID does not exist, 2 for an unknown command or missing argument (usage is printed).
 
-- `users add EMAIL`: allow an email to sign in. The email is lowercased.
-- `users remove EMAIL`: delete the user, end their sessions and revoke their grants.
-- `users list`: `email`, `created_at`.
+There are no user commands: each app keeps its own user list (see [User check](#user-check)). Removing someone from an app's list stops their next sign-in, authorize and refresh for that app.
+
 - `clients list`: registered clients (`client_id`, `registered`, name), then client IDs that appear in grants but are not registered, such as CIMD URLs (`client_id`, `cimd`).
 - `clients revoke CLIENT_ID`: delete the registration, delete its consents and revoke its grants. Prints the number of grants revoked.
 - `grants list`: `id`, `email`, `client_id`, `resource`, `scope`, `created_at`, `revoked_at`.
