@@ -1,0 +1,14 @@
+{
+  "issuer": "https://auth.rkroll.com",
+  "host": "127.0.0.1",
+  "port": 8080,
+  "dbPath": "./data/oauth.db",
+  "resources": ["https://code.rkroll.com/mcp"],
+  "scopes": ["mcp"],
+  "trustProxy": true,
+  "mail": {
+    "transport": "file",
+    "from": "auth@rkroll.com",
+    "path": "./data/outbox.txt"
+  }
+}
