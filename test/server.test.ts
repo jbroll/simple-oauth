@@ -20,7 +20,7 @@ async function setup(t: TestContext) {
   const sent: { to: string; text: string }[] = [];
   const logs: string[] = [];
   const cfg: Config = {
-    issuer: "", host: "127.0.0.1", port: 0, dbPath: "", resources: [RESOURCE], scopes: ["mcp"], trustProxy: false,
+    issuer: "", host: "127.0.0.1", port: 0, dbPath: "", resourceDomain: "rkroll.com", scopes: ["mcp"], trustProxy: false,
     mail: { transport: "file", from: "x@example.com", path: "unused" },
   };
   const server = createServer(cfg, db, async (to, _subject, text) => { sent.push({ to, text }); }, (l) => logs.push(l));
@@ -181,6 +181,14 @@ test("missing resource redirects with invalid_target", async (t) => {
   const loc = new URL(res.headers.get("location")!);
   assert.equal(loc.searchParams.get("error"), "invalid_target");
   assert.equal(loc.searchParams.get("state"), "xyz");
+});
+
+test("a resource off the configured domain redirects with invalid_target", async (t) => {
+  const { base } = await setup(t);
+  const p = authzParams(await register(base));
+  p.set("resource", "https://evil.example.com/mcp");
+  const loc = new URL((await fetch(`${base}/authorize?${p}`, { redirect: "manual" })).headers.get("location")!);
+  assert.equal(loc.searchParams.get("error"), "invalid_target");
 });
 
 test("code_challenge_method=plain redirects with invalid_request", async (t) => {

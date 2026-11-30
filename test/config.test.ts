@@ -47,6 +47,6 @@ test("throws on wrong types", () => {
   assert.throws(() => load({ issuer: null }), /config:/);
   assert.throws(() => load({ port: "8080" }), /config:/);
   assert.throws(() => load({ mail: null }), /config:/);
-  assert.throws(() => load({ resources: [1] }), /config:/);
+  assert.throws(() => load({ resourceDomain: ["rkroll.com"] }), /config:/);
   assert.throws(() => load({ mail: { transport: "smtp", from: "a@b.c", host: "h", port: 25 } }), /config: "mail.secure"/);
 });

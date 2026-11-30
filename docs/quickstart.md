@@ -17,7 +17,7 @@ Edit `config.json` for local use:
   "host": "127.0.0.1",
   "port": 9000,
   "dbPath": "./data/oauth.db",
-  "resources": ["http://127.0.0.1:9100/mcp"],
+  "resourceDomain": "127.0.0.1",
   "scopes": ["mcp"],
   "trustProxy": false,
   "mail": { "transport": "file", "from": "auth@example.com", "path": "./data/outbox.txt" }

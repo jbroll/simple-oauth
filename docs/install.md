@@ -19,7 +19,7 @@ JSON file at `$SIMPLE_OAUTH_CONFIG`, default `./config.json`. [config.example.js
 | `issuer` | Public base URL, for example `https://auth.rkroll.com`. A trailing slash is removed. |
 | `host`, `port` | Address to listen on. Use `127.0.0.1` behind a proxy. |
 | `dbPath` | SQLite file. The directory is created if missing. |
-| `resources` | Resource URLs tokens may be issued for, for example `https://code.rkroll.com/mcp`. A token's `aud` is one of these. Entries are compared as exact strings with the `resource` parameter clients send, so configure the exact MCP URL, with no trailing slash. |
+| `resourceDomain` | Tokens may be issued for any `https` resource URL on this host or its subdomains, for example `rkroll.com` allows `https://code.rkroll.com/mcp`. The URL must be in canonical form (lowercase host, no default port, query or fragment) and becomes the token's exact `aud`. A new service needs no change here. A loopback value such as `127.0.0.1` also allows plain `http`, for local development. |
 | `scopes` | Scopes the server grants. |
 | `trustProxy` | `true` behind a reverse proxy, so rate limits use the last `X-Forwarded-For` entry. `false` otherwise. |
 | `mail` | `{"transport":"file","from","path"}` or `{"transport":"smtp","from","host","port","secure","user"?,"pass"?}`. For SMTP, `user` and `pass` default to the `AUTH_EMAIL` and `AUTH_PASS` environment variables. |

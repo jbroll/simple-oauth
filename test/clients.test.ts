@@ -4,7 +4,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDb } from "../src/db.ts";
-import { redirectAllowed, redirectMatches, registerClient, resolveClient } from "../src/clients.ts";
+import { redirectAllowed, redirectMatches, registerClient, resolveClient, resourceAllowed } from "../src/clients.ts";
 
 const tmpDb = () => openDb(join(mkdtempSync(join(tmpdir(), "so-")), "db.sqlite"));
 const cimdId = "https://app.example.com/oauth/client.json";
@@ -39,6 +39,21 @@ test("redirectAllowed rejects everything else", () => {
 test("redirectMatches is exact except loopback port", () => {
   assert.equal(redirectMatches(["http://localhost/callback"], "http://localhost:3118/callback"), true);
   assert.equal(redirectMatches(["https://code.rkroll.com/cb"], "https://code.rkroll.com/cb/"), false);
+});
+
+test("resourceAllowed accepts canonical https URLs on the domain only", () => {
+  for (const r of ["https://code.rkroll.com/mcp", "https://rkroll.com/", "https://a.b.rkroll.com/x"]) {
+    assert.equal(resourceAllowed(r, "rkroll.com"), true, r);
+  }
+  for (const r of [
+    "http://code.rkroll.com/mcp", "https://evilrkroll.com/mcp", "https://rkroll.com.evil.com/mcp",
+    "https://code.rkroll.com/mcp?x=1", "https://code.rkroll.com/mcp#f", "https://u@code.rkroll.com/mcp",
+    "https://Code.rkroll.com/mcp", "https://code.rkroll.com:443/mcp", "https://rkroll.com", "not a url",
+  ]) {
+    assert.equal(resourceAllowed(r, "rkroll.com"), false, r);
+  }
+  assert.equal(resourceAllowed("http://127.0.0.1:9100/mcp", "127.0.0.1"), true);
+  assert.equal(resourceAllowed("http://127.0.0.1:9100/mcp", "rkroll.com"), false);
   assert.equal(redirectMatches(["https://code.rkroll.com/cb"], "https://code.rkroll.com/cb"), true);
   assert.equal(redirectMatches(["https://code.rkroll.com:8443/cb"], "https://code.rkroll.com/cb"), false);
   assert.equal(redirectMatches(["http://localhost/callback"], "http://127.0.0.1:3118/callback"), false);

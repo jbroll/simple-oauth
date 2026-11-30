@@ -1,6 +1,6 @@
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
-import { type Client, redirectMatches, registerClient, resolveClient } from "./clients.ts";
+import { type Client, redirectMatches, registerClient, resolveClient, resourceAllowed } from "./clients.ts";
 import type { Config } from "./config.ts";
 import { safeEqual } from "./crypto.ts";
 import { startEmailLogin, verifyEmailCode } from "./emailcodes.ts";
@@ -84,7 +84,7 @@ export function createServer(cfg: Config, db: DatabaseSync, mailer: Mailer, log:
     const code_challenge = p.get("code_challenge");
     if (p.get("response_type") !== "code" || !code_challenge || p.get("code_challenge_method") !== "S256") return fail("invalid_request");
     const resource = p.get("resource");
-    if (!resource || !cfg.resources.includes(resource)) return fail("invalid_target");
+    if (!resource || !resourceAllowed(resource, cfg.resourceDomain)) return fail("invalid_target");
     const scopes = (p.get("scope") ?? "").split(" ").filter(Boolean);
     if (!scopes.every((s) => cfg.scopes.includes(s))) return fail("invalid_scope");
     const scope = scopes.length ? scopes.join(" ") : cfg.scopes.join(" ");

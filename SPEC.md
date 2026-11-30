@@ -21,7 +21,7 @@ Authorize. GET /authorize:
 1. Resolve the client. An https client_id is a client ID metadata document: fetch it, with a size limit and a short timeout. Any other client_id must be registered.
 2. Match redirect_uri exactly against the client's list.
 3. Require PKCE with S256.
-4. Require a resource parameter (RFC 8707) that is on the configured list of resources.
+4. Require a resource parameter (RFC 8707) that is an https URL on rkroll.com or a subdomain, so new services need no change here.
 5. Without a browser session, show the email form. Send the code, then show the code form.
 6. The first time a client asks for a resource, show a consent page that names both.
 7. Redirect back with code and state.

@@ -23,7 +23,17 @@ export const redirectAllowed = (uri: string): boolean => {
   if (!u || uri.includes("#") || u.username || u.password) return false;
   if (u.protocol === "http:") return u.hostname === "localhost" || u.hostname === "127.0.0.1";
   if (u.protocol !== "https:") return false;
-  return uri === CLAUDE_CALLBACK || u.hostname === "rkroll.com" || u.hostname.endsWith(".rkroll.com");
+  return uri === CLAUDE_CALLBACK || onDomain(u, "rkroll.com");
+};
+
+const onDomain = (u: URL, domain: string) => u.hostname === domain || u.hostname.endsWith("." + domain);
+
+// The resource becomes the token's exact `aud`, so only the canonical spelling is accepted.
+// Plain http only when the domain itself is loopback, for local development.
+export const resourceAllowed = (resource: string, domain: string): boolean => {
+  const u = parse(resource);
+  if (!u || u.href !== resource || u.username || u.password || u.search || u.hash) return false;
+  return (u.protocol === "https:" || (u.protocol === "http:" && LOOPBACK_HOSTS.has(domain))) && onDomain(u, domain);
 };
 
 const withoutPort = (u: URL): string => {

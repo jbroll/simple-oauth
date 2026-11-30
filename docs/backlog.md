@@ -2,7 +2,7 @@
 
 ## Deployment
 
-- Wire the real `https://code.rkroll.com/mcp` server to the kit (`simple-oauth/kit`) and add it to `resources`.
+- Wire the real `https://code.rkroll.com/mcp` server to the kit (`simple-oauth/kit`).
 - Test the claude.ai custom connector against the deployment.
 - Find out whether claude.ai sends the `resource` parameter in the interactive flow. The spec requires it, and `/authorize` rejects requests without it.
 

@@ -37,7 +37,7 @@ Request bodies over 16 KB get `413`.
 1. `client_id` resolves to a registered client or a client ID metadata document.
 2. `redirect_uri` matches one of the client's URIs.
 3. `response_type` is `code`, `code_challenge` is present, and the method is `S256`.
-4. `resource` is one of the configured `resources`.
+4. `resource` is a canonical `https` URL on `resourceDomain` or one of its subdomains.
 5. `scope` is a space-separated subset of the configured `scopes`. Without it, all configured scopes are granted.
 
 If check 1 or 2 fails, the browser gets a `400` error page and is never redirected. If check 3, 4 or 5 fails, it is redirected to `redirect_uri` with `error` set to `invalid_request`, `invalid_target` or `invalid_scope`, plus `state` and `iss`.

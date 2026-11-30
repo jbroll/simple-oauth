@@ -5,7 +5,7 @@ export type Config = {
   host: string;
   port: number;
   dbPath: string;
-  resources: string[];
+  resourceDomain: string;
   scopes: string[];
   trustProxy: boolean;
   mail:
@@ -29,7 +29,7 @@ function check(obj: Record<string, unknown>, shape: Record<string, string>, pref
 export function loadConfig(path = process.env.SIMPLE_OAUTH_CONFIG ?? "./config.json"): Config {
   const c = JSON.parse(readFileSync(path, "utf8"));
   if (c === null || typeof c !== "object") throw new Error("config: must be a JSON object");
-  check(c, { issuer: "string", host: "string", port: "integer", dbPath: "string", resources: "strings", scopes: "strings", trustProxy: "boolean" });
+  check(c, { issuer: "string", host: "string", port: "integer", dbPath: "string", resourceDomain: "string", scopes: "strings", trustProxy: "boolean" });
   const m = c.mail;
   if (m === null || typeof m !== "object") throw new Error(`config: "mail" must be an object`);
   if (m.transport === "smtp") {
