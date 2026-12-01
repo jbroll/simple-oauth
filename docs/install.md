@@ -61,7 +61,8 @@ Production is `https://auth.rkroll.com` on the code.rkroll.com VPS (`rkr-blog.rk
 ~/src/deploy.sh/deploy.sh update .   # code changes
 ```
 
-- The app is in `/opt/simple-auth` and runs as `www-data` under the `simple-auth` systemd unit on `127.0.0.1:3020`. Apache proxies `auth.rkroll.com` to it.
+- The app is in `/opt/simple-auth`, owned by root, and runs as the `simple-auth` system user under the `simple-auth` systemd unit on `127.0.0.1:3020`. Apache proxies `auth.rkroll.com` to it. The user is not `www-data`, so code execution in the app cannot reach Apache's token store. Create it once with `sudo useradd --system --no-create-home --shell /usr/sbin/nologin simple-auth`.
+- `/var/lib/simple-auth` and `/etc/simple-auth.env` belong to `simple-auth`.
 - Config is `deploy/config.json`, passed to `src/main.ts` as its argument. The database is `/var/lib/simple-auth/data/oauth.db`.
 - The local `secrets.env` is copied to `/etc/simple-auth.env` and loaded by the unit.
 - `APACHE_SECURITY_HEADERS` is off because Apache's headers would replace the server's stricter `X-Frame-Options` and `Referrer-Policy`. The server sends HSTS itself.
@@ -71,7 +72,7 @@ Admin on the server:
 ```
 ssh john@rkr-blog.rkroll.com
 cd /opt/simple-auth
-sudo -u www-data env SIMPLE_OAUTH_CONFIG=deploy/config.json node src/admin.ts grants list
+sudo -u simple-auth env SIMPLE_OAUTH_CONFIG=deploy/config.json node src/admin.ts grants list
 ```
 
 Who may sign in is up to each app, through its [user check](user-manual.md#user-check) endpoint, not the admin CLI.
