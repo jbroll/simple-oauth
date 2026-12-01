@@ -4,7 +4,7 @@
 
 - Node 24 or later. The server runs TypeScript directly and uses `node:sqlite`.
 - A reverse proxy that terminates TLS in front of it. The server listens on plain HTTP.
-- An SMTP account to send sign-in codes in production (Purelymail). For local use the file mailer is enough.
+- An SMTP account to send sign-in emails in production (Purelymail). For local use the file mailer is enough.
 
 ```
 npm install
@@ -49,6 +49,7 @@ AUTH_PASS=...
 
 - Proxy `issuer`'s host to `host:port`, for example `https://auth.rkroll.com` to `127.0.0.1:8080`.
 - Terminate TLS at the proxy. The session cookie is `Secure`, so sign-in does not work over plain HTTP except on localhost browsers that treat it as secure.
+- Keep the proxy's response timeout above 25 seconds, the longest `/login/wait` holds a request. Apache's default of 60 is fine.
 - Set `trustProxy` to `true` and make the proxy set `X-Forwarded-For`. The server uses the last entry. With `trustProxy` on and no proxy in front, clients can fake their address and dodge rate limits.
 - Pass the `Host`, path and body through unchanged.
 
@@ -85,4 +86,4 @@ All state is the SQLite file at `dbPath`, which runs in WAL mode: copy the `-wal
 
 ## Upgrade
 
-Pull the new code, run `npm install`, restart. The schema is created on start if it is missing. Databases from before per-app user lists keep an unused `users` table.
+Pull the new code, run `npm install`, restart. The schema is created on start if it is missing. Databases from before per-app user lists keep an unused `users` table. The sign-in link release drops the `email_codes` table and creates `email_logins`, so sign-ins in progress during the upgrade must start again.

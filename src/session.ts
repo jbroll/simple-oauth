@@ -26,5 +26,5 @@ export function newSession(db: DatabaseSync, res: ServerResponse, email: string 
 
 export function endSession(db: DatabaseSync, idHash: string): void {
   db.prepare("DELETE FROM sessions WHERE id_hash = ?").run(idHash);
-  db.prepare("DELETE FROM email_codes WHERE session_hash = ?").run(idHash);
+  db.prepare("DELETE FROM email_logins WHERE session_hash = ?").run(idHash);
 }

@@ -19,14 +19,33 @@ export const errorPage = (message: string): string => page("Sign-in error", `<p>
 
 export const emailPage = (csrf: string, authz: string): string =>
   page("Sign in", form("/login/email", csrf, authz,
-    `<label>Email address <input type="email" name="email" required autofocus></label><button>Send code</button>`));
+    `<label>Email address <input type="email" name="email" required autofocus></label><button>Send sign-in email</button>`));
 
-export const codePage = (csrf: string, authz: string, error?: string): string =>
-  page("Enter your code", errorLine(error) +
-    "<p>If that address may sign in, a 6-digit code is on its way. It expires in 10 minutes.</p>" +
+// /login.js long-polls and submits the /login/complete form on approval; without scripts, Continue does the same.
+export const waitPage = (csrf: string, authz: string, error?: string): string =>
+  page("Check your email", errorLine(error) +
+    "<p>If that address may sign in, an email with a sign-in link and a 6-digit code is on its way. Both expire in 10 minutes.</p>" +
+    "<p>Open the link on any device and this window continues on its own. Or enter the code here.</p>" +
+    `<p id="wait-status" class="error" hidden></p>` +
     form("/login/code", csrf, authz,
-      `<label>Code <input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" required autofocus></label>` +
-      `<button>Sign in</button>`));
+      `<label>Code <input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" required></label>` +
+      `<button>Sign in with code</button>`) +
+    "<p>Approved the link on another device and this window did not move on?</p>" +
+    form("/login/complete", csrf, authz, "<button>Continue</button>") +
+    `<script src="/login.js" defer></script>`);
+
+export const linkPage = (token: string, p: { clientName: string; clientHost: string; resource: string; ip: string; userAgent: string }): string =>
+  page("Sign in?",
+    `<p>${esc(p.clientName)} (${esc(p.clientHost)}) asked to sign you in to ${esc(p.resource)}.</p>` +
+    `<p>The request came from ${esc(p.ip)} using ${esc(p.userAgent || "an unknown browser")}.</p>` +
+    "<p>Sign in only if you started this yourself.</p>" +
+    `<form method="post" action="/login/link"><input type="hidden" name="t" value="${esc(token)}"><button>Sign in</button></form>`);
+
+export const linkDonePage = (): string =>
+  page("Signed in", "<p>Signed in. Go back to the window where you started.</p>");
+
+export const linkGonePage = (): string =>
+  page("Link no longer valid", "<p>This sign-in link is no longer valid. Start again from the application.</p>");
 
 export const consentPage = (csrf: string, authz: string, p: {
   clientName: string; clientHost: string; resource: string; email: string; redirectHost: string;

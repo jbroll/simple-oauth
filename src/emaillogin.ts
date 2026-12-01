@@ -1,0 +1,98 @@
+import { randomInt } from "node:crypto";
+import type { DatabaseSync } from "node:sqlite";
+import { now, randomToken, safeEqual, sha256 } from "./crypto.ts";
+import type { Mailer } from "./mail.ts";
+import type { UserCheck } from "./usercheck.ts";
+
+const TTL = 600;
+const MAX_ATTEMPTS = 5;
+const MAX_USER_AGENT = 200;
+
+export type LoginStatus = "approved" | "pending" | "gone";
+export type LoginRequest = { clientName: string; clientHost: string; resource: string; ip: string; userAgent: string };
+
+type Row = {
+  session_hash: string; email: string; code_hash: string; client_name: string; client_host: string; resource: string;
+  ip: string; user_agent: string; expires_at: number; attempts: number; approved_at: number | null;
+};
+
+const hashCode = (sessionHash: string, code: string) => sha256(sessionHash + ":" + code);
+
+const del = (db: DatabaseSync, sessionHash: string) =>
+  db.prepare("DELETE FROM email_logins WHERE session_hash = ?").run(sessionHash);
+
+// Expired rows count as gone.
+function bySession(db: DatabaseSync, sessionHash: string, at: number): Row | null {
+  const row = db.prepare("SELECT * FROM email_logins WHERE session_hash = ?").get(sessionHash) as Row | undefined;
+  if (!row) return null;
+  if (row.expires_at > at) return row;
+  del(db, sessionHash);
+  return null;
+}
+
+// Callers must not await this: the response would then reveal whether the app allows the address.
+// The row is written before the check, so /login/wait answers the same way for every address.
+export async function startEmailLogin(
+  db: DatabaseSync, mailer: Mailer, check: UserCheck, issuer: string, sessionHash: string, email: string,
+  req: LoginRequest, at = now(),
+): Promise<void> {
+  email = email.trim().toLowerCase();
+  const code = String(randomInt(0, 1e6)).padStart(6, "0");
+  const token = randomToken();
+  db.prepare(`INSERT OR REPLACE INTO email_logins
+    (session_hash, email, code_hash, link_hash, client_name, client_host, resource, ip, user_agent, expires_at, attempts, approved_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL)`)
+    .run(sessionHash, email, hashCode(sessionHash, code), sha256(token), req.clientName, req.clientHost, req.resource,
+      req.ip, req.userAgent.slice(0, MAX_USER_AGENT), at + TTL);
+  if ((await check(email, req.resource)) !== "allowed") {
+    db.prepare("UPDATE email_logins SET code_hash = '' WHERE session_hash = ?").run(sessionHash);
+    return;
+  }
+  const link = `${issuer}/login/link?t=${token}`;
+  await mailer(email, `Sign in to ${new URL(req.resource).host}`,
+    `Open this link to sign in:\n${link}\n\nOr enter this code in the window where you started: ${code}\n\n` +
+    "The link and the code expire in 10 minutes. If you did not try to sign in, you can ignore this email.")
+    .catch(() => console.error(`mail send failed for domain ${email.split("@")[1]}`));
+}
+
+export function verifyEmailCode(db: DatabaseSync, sessionHash: string, code: string, at = now()): string | null {
+  const row = bySession(db, sessionHash, at);
+  if (!row || row.approved_at !== null) return null;
+  if (/^\d{6}$/.test(code) && safeEqual(row.code_hash, hashCode(sessionHash, code))) {
+    del(db, sessionHash);
+    return row.email;
+  }
+  if (row.attempts + 1 >= MAX_ATTEMPTS) del(db, sessionHash);
+  else db.prepare("UPDATE email_logins SET attempts = attempts + 1 WHERE session_hash = ?").run(sessionHash);
+  return null;
+}
+
+// Read-only, so a mail scanner that prefetches the link changes nothing.
+export function findLink(db: DatabaseSync, token: string, at = now()): LoginRequest | null {
+  const row = db.prepare("SELECT * FROM email_logins WHERE link_hash = ? AND approved_at IS NULL AND expires_at > ?")
+    .get(sha256(token), at) as Row | undefined;
+  return row
+    ? { clientName: row.client_name, clientHost: row.client_host, resource: row.resource, ip: row.ip, userAgent: row.user_agent }
+    : null;
+}
+
+// Returns the session hash of the request it approved.
+export function approveLink(db: DatabaseSync, token: string, at = now()): string | null {
+  const row = db.prepare(
+    "UPDATE email_logins SET approved_at = ? WHERE link_hash = ? AND approved_at IS NULL AND expires_at > ? RETURNING session_hash",
+  ).get(at, sha256(token), at) as { session_hash: string } | undefined;
+  return row?.session_hash ?? null;
+}
+
+export function loginStatus(db: DatabaseSync, sessionHash: string, at = now()): LoginStatus {
+  const row = bySession(db, sessionHash, at);
+  return !row ? "gone" : row.approved_at === null ? "pending" : "approved";
+}
+
+// Returns the email of an approved request and uses the request up.
+export function completeLogin(db: DatabaseSync, sessionHash: string, at = now()): string | null {
+  const row = bySession(db, sessionHash, at);
+  if (!row || row.approved_at === null) return null;
+  del(db, sessionHash);
+  return row.email;
+}

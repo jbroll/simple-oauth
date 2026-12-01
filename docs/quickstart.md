@@ -24,7 +24,7 @@ Edit `config.json` for local use:
 }
 ```
 
-The file mailer appends each sign-in code to `data/outbox.txt` instead of sending mail.
+The file mailer appends each sign-in email, with its link and code, to `data/outbox.txt` instead of sending mail.
 
 ## 2. Start the server
 
@@ -40,7 +40,7 @@ In another terminal:
 ALLOWED_USERS=you@example.com ISSUER=http://127.0.0.1:9000 RESOURCE=http://127.0.0.1:9100/mcp PORT=9100 node examples/stub-mcp.ts
 ```
 
-Each app keeps its own user list. `ALLOWED_USERS` (comma separated) is the stub's: the auth server asks the stub at `http://127.0.0.1:9100/.well-known/oauth-user-check/mcp` before it sends a code.
+Each app keeps its own user list. `ALLOWED_USERS` (comma separated) is the stub's: the auth server asks the stub at `http://127.0.0.1:9100/.well-known/oauth-user-check/mcp` before it sends a sign-in email.
 
 Without a token it answers `401` with a `WWW-Authenticate: Bearer resource_metadata="..."` header pointing at its metadata:
 
@@ -55,6 +55,6 @@ curl -s http://127.0.0.1:9100/.well-known/oauth-protected-resource/mcp
 claude mcp add --transport http stub http://127.0.0.1:9100/mcp
 ```
 
-In Claude Code, run `/mcp` and authenticate `stub`. The browser opens the sign-in page. Enter `you@example.com`, read the 6-digit code from `data/outbox.txt`, enter it, and approve the consent page. The stub's `whoami` tool then returns your email and the client ID.
+In Claude Code, run `/mcp` and authenticate `stub`. The browser opens the sign-in page. Enter `you@example.com`, open the sign-in link from `data/outbox.txt` in any browser and press Sign in. The first window moves on by itself; approve the consent page there. Entering the 6-digit code from the same email works too. The stub's `whoami` tool then returns your email and the client ID.
 
 The `Secure` session cookie is accepted on `http://127.0.0.1` by Chromium and Firefox but not by Safari, where the first form POST fails with "This form has expired".

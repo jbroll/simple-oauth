@@ -1,19 +1,24 @@
+import { readFileSync } from "node:fs";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import { type Client, redirectMatches, registerClient, resolveClient, resourceAllowed } from "./clients.ts";
 import type { Config } from "./config.ts";
 import { safeEqual } from "./crypto.ts";
-import { startEmailLogin, verifyEmailCode } from "./emailcodes.ts";
+import {
+  approveLink, completeLogin, findLink, loginStatus, type LoginStatus, startEmailLogin, verifyEmailCode,
+} from "./emaillogin.ts";
 import { exchangeAuthCode, hasConsent, issueAuthCode, recordConsent, refresh, type TokenResult } from "./grants.ts";
 import { jwks } from "./keys.ts";
+import { LoginWaiters } from "./loginwait.ts";
 import type { Mailer } from "./mail.ts";
-import { codePage, consentPage, emailPage, errorPage } from "./pages.ts";
+import { consentPage, emailPage, errorPage, linkDonePage, linkGonePage, linkPage, waitPage } from "./pages.ts";
 import { RateLimiter } from "./ratelimit.ts";
 import { endSession, getSession, newSession, type Session } from "./session.ts";
 import type { UserCheck } from "./usercheck.ts";
 
 const MAX_BODY = 16_384;
 const HOUR = 3600;
+const LOGIN_JS = readFileSync(new URL("./login.js", import.meta.url));
 const HTML_HEADERS = {
   "Content-Type": "text/html; charset=utf-8",
   "Cache-Control": "no-store",
@@ -21,7 +26,7 @@ const HTML_HEADERS = {
   "Referrer-Policy": "no-referrer",
   "Strict-Transport-Security": "max-age=63072000",
 };
-const CSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'";
+const CSP = "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; form-action 'self'";
 
 type Authz = { client: Client; redirect_uri: string; state: string | null; code_challenge: string; resource: string; scope: string };
 type Validation = { ok: Authz } | { page: string } | { redirect: string };
@@ -54,7 +59,9 @@ async function readBody(req: IncomingMessage): Promise<string | null> {
 
 export function createServer(
   cfg: Config, db: DatabaseSync, mailer: Mailer, userCheck: UserCheck, log: (line: string) => void = console.log,
+  { waitMs = 25_000 } = {},
 ): http.Server {
+  const waiters = new LoginWaiters((sessionHash) => loginStatus(db, sessionHash), waitMs);
   const limits = {
     emailAddress: new RateLimiter(5, HOUR),
     emailIp: new RateLimiter(20, HOUR),
@@ -137,10 +144,35 @@ export function createServer(
     return { form, session, authz: new URLSearchParams(form.get("authz") ?? "").toString() };
   }
 
-  // Only a redirect_uri that passes validation is added to the code page's form-action.
-  async function codeForm(res: ServerResponse, status: number, f: { session: Session; authz: string }, error?: string) {
+  // Only a redirect_uri that passes validation is added to the waiting page's form-action.
+  async function waitForm(res: ServerResponse, status: number, f: { session: Session; authz: string }, error?: string) {
     const v = await validate(new URLSearchParams(f.authz));
-    html(res, status, codePage(f.session.csrf, f.authz, error), "ok" in v ? v.ok.redirect_uri : undefined);
+    html(res, status, waitPage(f.session.csrf, f.authz, error), "ok" in v ? v.ok.redirect_uri : undefined);
+  }
+
+  function signIn(res: ServerResponse, f: { session: Session; authz: string }, email: string) {
+    endSession(db, f.session.idHash);
+    waiters.notify(f.session.idHash);
+    newSession(db, res, email);
+    redirect(res, 303, `/authorize?${f.authz}`);
+  }
+
+  function wait(req: IncomingMessage, res: ServerResponse) {
+    const send = (status: LoginStatus) => json(res, 200, { status }, { "Cache-Control": "no-store" });
+    const session = getSession(db, req);
+    if (session) waiters.wait(session.idHash, res, send);
+    else send("gone");
+  }
+
+  // The link token is the secret here, so the form needs no session or CSRF token.
+  async function approve(req: IncomingMessage, res: ServerResponse) {
+    const body = await readBody(req);
+    if (body === null) return html(res, 413, errorPage("The form was too large."));
+    if (!limits.verifyIp.hit(clientIp(req))) return html(res, 429, errorPage("Too many attempts. Try again later."));
+    const sessionHash = approveLink(db, new URLSearchParams(body).get("t") ?? "");
+    if (!sessionHash) return html(res, 400, linkGonePage());
+    waiters.notify(sessionHash);
+    html(res, 200, linkDonePage());
   }
 
   async function token(req: IncomingMessage, res: ServerResponse) {
@@ -207,23 +239,47 @@ export function createServer(
         const email = (f.form.get("email") ?? "").trim().toLowerCase();
         const v = await validate(new URLSearchParams(f.authz));
         // Over the limit the page is unchanged, so it reveals nothing about the address.
-        if ("ok" in v && email && limits.emailIp.hit(clientIp(req)) && limits.emailAddress.hit(email)) {
+        const ip = clientIp(req);
+        if ("ok" in v && email && limits.emailIp.hit(ip) && limits.emailAddress.hit(email)) {
+          const a = v.ok;
           // Not awaited: the response must not wait on the app's answer or the send.
-          void startEmailLogin(db, mailer, userCheck, f.session.idHash, email, v.ok.resource)
-            .catch((e) => log(`error sign-in mail ${e instanceof Error ? e.name : "unknown"}`));
+          void startEmailLogin(db, mailer, userCheck, cfg.issuer, f.session.idHash, email, {
+            clientName: a.client.client_name ?? a.client.client_id,
+            clientHost: a.client.metadataHost ?? "registered client",
+            resource: a.resource, ip, userAgent: req.headers["user-agent"] ?? "",
+          }).catch((e) => log(`error sign-in mail ${e instanceof Error ? e.name : "unknown"}`));
+          waiters.notify(f.session.idHash);
         }
-        return html(res, 200, codePage(f.session.csrf, f.authz), "ok" in v ? v.ok.redirect_uri : undefined);
+        return html(res, 200, waitPage(f.session.csrf, f.authz), "ok" in v ? v.ok.redirect_uri : undefined);
       }
       case "POST /login/code": {
         const f = await formPost(req, res);
         if (!f) return;
-        if (!limits.verifyIp.hit(clientIp(req))) return codeForm(res, 429, f, "Too many attempts. Try again later.");
+        if (!limits.verifyIp.hit(clientIp(req))) return waitForm(res, 429, f, "Too many attempts. Try again later.");
         const email = verifyEmailCode(db, f.session.idHash, f.form.get("code") ?? "");
-        if (!email) return codeForm(res, 400, f, "That code is wrong or has expired.");
-        endSession(db, f.session.idHash);
-        newSession(db, res, email);
-        return redirect(res, 303, `/authorize?${f.authz}`);
+        if (!email) return waitForm(res, 400, f, "That code is wrong or has expired.");
+        return signIn(res, f, email);
       }
+      case "POST /login/complete": {
+        const f = await formPost(req, res);
+        if (!f) return;
+        const email = completeLogin(db, f.session.idHash);
+        if (!email) return waitForm(res, 400, f, "The sign-in link has not been approved yet.");
+        return signIn(res, f, email);
+      }
+      case "GET /login/wait":
+        return wait(req, res);
+      case "GET /login/link": {
+        const t = url.searchParams.get("t") ?? "";
+        const login = findLink(db, t);
+        return login ? html(res, 200, linkPage(t, login)) : html(res, 400, linkGonePage());
+      }
+      case "POST /login/link":
+        return approve(req, res);
+      case "GET /login.js":
+        return res.writeHead(200, {
+          "Content-Type": "text/javascript; charset=utf-8", "Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff",
+        }).end(LOGIN_JS);
       case "POST /consent": {
         const f = await formPost(req, res);
         if (!f) return;
