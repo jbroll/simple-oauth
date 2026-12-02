@@ -6,7 +6,7 @@ export function emailSignInAuthOptions({ genericOAuth, issuer, clientName, isAll
     issuer,
     origin,
     clientName,
-    redirectUri: `${origin}/api/auth/oauth2/callback/${PROVIDER_ID}`,
+    redirectUri: `${origin}/api/auth/callback/${PROVIDER_ID}`,
     isAllowed,
   });
   // better-auth marks the user verified right after linking and, on an HTTP request, runs the

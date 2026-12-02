@@ -163,7 +163,7 @@ const email = emailSignIn({
   issuer: "https://auth.rkroll.com",
   origin: "https://app.rkroll.com",
   clientName: "My app",
-  redirectUri: "https://app.rkroll.com/api/auth/oauth2/callback/auth-rkroll",
+  redirectUri: "https://app.rkroll.com/api/auth/callback/auth-rkroll",
   isAllowed: (address) => users.has(address),
 });
 // In the request handler: if (email.handle(req, res)) return;
@@ -178,7 +178,7 @@ const email = emailSignIn({
 
 ### better-auth export
 
-`simple-oauth/kit/better-auth` wires email sign-in into a better-auth app. It does not import better-auth; the app passes in its `genericOAuth` plugin function. It is tested against better-auth 1.6.35.
+`simple-oauth/kit/better-auth` wires email sign-in into a better-auth app. It does not import better-auth; the app passes in its `genericOAuth` plugin function. It is tested against better-auth 1.7.29. From 1.7 a generic provider signs in through `POST /sign-in/social` with `{ provider: "auth-rkroll" }` (not `/sign-in/oauth2`) and returns to `/callback/auth-rkroll`. better-auth 1.7 ignores the `issuer` and `requireIssuerValidation` config keys unless `discoveryUrl` is set, so the `iss` check on the callback does not run; `getUserInfo` still verifies the access token against the issuer.
 
 ```js
 import { betterAuth } from "better-auth";
@@ -202,7 +202,7 @@ const auth = betterAuth({
 // In the request handler, ahead of better-auth's routes: if (email.handle(req, res)) return;
 ```
 
-`emailSignInAuthOptions({ genericOAuth, issuer, clientName, isAllowed, baseURL })` calls `emailSignIn` with the origin of `baseURL` and the redirect URI `<origin>/api/auth/oauth2/callback/auth-rkroll`, so better-auth must be mounted at `/api/auth`. It returns:
+`emailSignInAuthOptions({ genericOAuth, issuer, clientName, isAllowed, baseURL })` calls `emailSignIn` with the origin of `baseURL` and the redirect URI `<origin>/api/auth/callback/auth-rkroll`, so better-auth must be mounted at `/api/auth`. It returns:
 
 - `plugin`: `genericOAuth({ config: [provider] })`.
 - `account`: `accountLinking` with `enabled: true`, `trustedProviders: ["auth-rkroll"]` and `requireLocalEmailVerified: false`, so an email sign-in lands in the existing user with that email (matched case-insensitively by better-auth), verified or not.

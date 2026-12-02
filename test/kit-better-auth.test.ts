@@ -79,8 +79,8 @@ async function startApp() {
         clientSecret: "test-secret",
         verifyIdToken: async () => true,
         getUserInfo: async () => ({
-          user: { id: `g-${googleEmail}`, email: googleEmail, name: "G", emailVerified: true },
-          data: {},
+          user: { email: googleEmail, name: "G", emailVerified: true },
+          data: { sub: `g-${googleEmail}` } as never,
         }),
       },
     },
@@ -109,7 +109,7 @@ const post = (path: string, body: object, cookie = "") =>
   });
 
 const startSignIn = () =>
-  post("/api/auth/sign-in/oauth2", { providerId: "auth-rkroll", callbackURL: "/", errorCallbackURL: "/sign-in-error" });
+  post("/api/auth/sign-in/social", { provider: "auth-rkroll", callbackURL: "/", errorCallbackURL: "/sign-in-error" });
 
 const googleSignIn = (email: string) => {
   googleEmail = email;
@@ -122,7 +122,7 @@ async function emailSignIn(sub: string) {
   const { url } = (await start.json()) as { url: string };
   const state = new URL(url).searchParams.get("state") ?? "";
   const q = new URLSearchParams({ code: "c", state, iss: issuerStub.issuer });
-  return fetch(`${base}/api/auth/oauth2/callback/auth-rkroll?${q}`, {
+  return fetch(`${base}/api/auth/callback/auth-rkroll?${q}`, {
     headers: { Cookie: cookiesOf(start) },
     redirect: "manual",
   });
@@ -164,7 +164,7 @@ describe("email sign-in through a real better-auth", () => {
     assert.equal(url.searchParams.get("prompt"), "login");
     assert.equal(url.searchParams.get("code_challenge_method"), "S256");
     assert.ok(url.searchParams.get("code_challenge"));
-    assert.equal(url.searchParams.get("redirect_uri"), `${ORIGIN}/api/auth/oauth2/callback/auth-rkroll`);
+    assert.equal(url.searchParams.get("redirect_uri"), `${ORIGIN}/api/auth/callback/auth-rkroll`);
   });
 
   test("handle serves the client metadata document", async () => {

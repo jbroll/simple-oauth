@@ -6,7 +6,7 @@ import { once } from "node:events";
 import { clientMetadataHandler, emailSignIn, emailSignInProvider, PROVIDER_ID } from "../kit/email-sign-in.js";
 
 const origin = "https://app.example.com";
-const redirectUri = `${origin}/api/auth/oauth2/callback/auth-rkroll`;
+const redirectUri = `${origin}/api/auth/callback/auth-rkroll`;
 const resource = `${origin}/`;
 
 const { publicKey, privateKey } = generateKeyPairSync("ed25519");
