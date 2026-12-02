@@ -10,6 +10,7 @@ const MAX_USER_AGENT = 200;
 
 export type LoginStatus = "approved" | "pending" | "gone";
 export type LoginRequest = { clientName: string; clientHost: string; resource: string; ip: string; userAgent: string };
+export type LinkView = LoginRequest & { email: string; ageSeconds: number };
 
 type Row = {
   session_hash: string; email: string; code_hash: string; client_name: string; client_host: string; resource: string;
@@ -30,6 +31,20 @@ function bySession(db: DatabaseSync, sessionHash: string, at: number): Row | nul
   return null;
 }
 
+function insert(db: DatabaseSync, sessionHash: string, email: string, codeHash: string, linkHash: string, req: LoginRequest, at: number) {
+  db.prepare(`INSERT OR REPLACE INTO email_logins
+    (session_hash, email, code_hash, link_hash, client_name, client_host, resource, ip, user_agent, expires_at, attempts, approved_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL)`)
+    .run(sessionHash, email.trim().toLowerCase(), codeHash, linkHash, req.clientName, req.clientHost, req.resource,
+      req.ip, req.userAgent.slice(0, MAX_USER_AGENT), at + TTL);
+}
+
+// A request that can never sign in: no code matches an empty hash, and its link token is never sent.
+// /login/wait reports it as pending, like a real one.
+export function deadLogin(db: DatabaseSync, sessionHash: string, email: string, req: LoginRequest, at = now()): void {
+  insert(db, sessionHash, email, "", sha256(randomToken()), req, at);
+}
+
 // Callers must not await this: the response would then reveal whether the app allows the address.
 // The row is written before the check, so /login/wait answers the same way for every address.
 export async function startEmailLogin(
@@ -39,13 +54,10 @@ export async function startEmailLogin(
   email = email.trim().toLowerCase();
   const code = String(randomInt(0, 1e6)).padStart(6, "0");
   const token = randomToken();
-  db.prepare(`INSERT OR REPLACE INTO email_logins
-    (session_hash, email, code_hash, link_hash, client_name, client_host, resource, ip, user_agent, expires_at, attempts, approved_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL)`)
-    .run(sessionHash, email, hashCode(sessionHash, code), sha256(token), req.clientName, req.clientHost, req.resource,
-      req.ip, req.userAgent.slice(0, MAX_USER_AGENT), at + TTL);
+  insert(db, sessionHash, email, hashCode(sessionHash, code), sha256(token), req, at);
   if ((await check(email, req.resource)) !== "allowed") {
-    db.prepare("UPDATE email_logins SET code_hash = '' WHERE session_hash = ?").run(sessionHash);
+    // Scoped to this request's link: a newer request from the same session may have replaced the row.
+    db.prepare("UPDATE email_logins SET code_hash = '' WHERE session_hash = ? AND link_hash = ?").run(sessionHash, sha256(token));
     return;
   }
   const link = `${issuer}/login/link?t=${token}`;
@@ -68,19 +80,24 @@ export function verifyEmailCode(db: DatabaseSync, sessionHash: string, code: str
 }
 
 // Read-only, so a mail scanner that prefetches the link changes nothing.
-export function findLink(db: DatabaseSync, token: string, at = now()): LoginRequest | null {
+export function findLink(db: DatabaseSync, token: string, at = now()): LinkView | null {
   const row = db.prepare("SELECT * FROM email_logins WHERE link_hash = ? AND approved_at IS NULL AND expires_at > ?")
     .get(sha256(token), at) as Row | undefined;
   return row
-    ? { clientName: row.client_name, clientHost: row.client_host, resource: row.resource, ip: row.ip, userAgent: row.user_agent }
+    ? {
+      clientName: row.client_name, clientHost: row.client_host, resource: row.resource, ip: row.ip, userAgent: row.user_agent,
+      email: row.email, ageSeconds: at - (row.expires_at - TTL),
+    }
     : null;
 }
 
-// Returns the session hash of the request it approved.
+// Returns the request's session hash, also when it was already approved, so a second press of Sign in
+// gets the same answer. Null once the request is used up or expired.
 export function approveLink(db: DatabaseSync, token: string, at = now()): string | null {
-  const row = db.prepare(
-    "UPDATE email_logins SET approved_at = ? WHERE link_hash = ? AND approved_at IS NULL AND expires_at > ? RETURNING session_hash",
-  ).get(at, sha256(token), at) as { session_hash: string } | undefined;
+  db.prepare("UPDATE email_logins SET approved_at = ? WHERE link_hash = ? AND approved_at IS NULL AND expires_at > ?")
+    .run(at, sha256(token), at);
+  const row = db.prepare("SELECT session_hash FROM email_logins WHERE link_hash = ? AND expires_at > ?")
+    .get(sha256(token), at) as { session_hash: string } | undefined;
   return row?.session_hash ?? null;
 }
 

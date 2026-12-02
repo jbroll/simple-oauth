@@ -13,7 +13,7 @@
 - Cache client ID metadata documents.
 - Kit: JWKS fetch has no timeout, so an issuer outage surfaces as 401. The in-flight refetch promise is not shared. A trailing-slash issuer yields `//jwks.json`. Refetch throttle and TTL are untested.
 - The client ID metadata address blocklist misses NAT64 (`64:ff9b::/96`), 6to4, multicast, reserved (`240.0.0.0/4`) and `198.18.0.0/15`.
-- Registration accepts `grant_types: []` and does not cap the `redirect_uris` count or `client_name` length.
+- Registration accepts `grant_types: []` and does not cap the `redirect_uris` count.
 - `[::1]` is honored by `redirectMatches` but refused by `redirectAllowed`. Make them agree.
 - Oversized request bodies are drained, not destroyed.
 - emaillogin logs through `console.error`, not the server's injected log.

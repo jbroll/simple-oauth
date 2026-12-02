@@ -9,6 +9,9 @@ type Lookup = (host: string, opts: { all: true }) => Promise<{ address: string; 
 const CLAUDE_CALLBACK = "https://claude.ai/api/mcp/auth_callback";
 const MAX_METADATA_BYTES = 10_240;
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+export const MAX_CLIENT_NAME = 100;
+
+const clientName = (v: unknown): string | undefined => (typeof v === "string" ? v.slice(0, MAX_CLIENT_NAME) : undefined);
 
 const parse = (s: string): URL | null => {
   try {
@@ -67,7 +70,7 @@ export const registerClient = (db: DatabaseSync, body: unknown): { status: numbe
   ) return { status: 400, json: { error: "invalid_client_metadata" } };
   const client_id = randomToken(16);
   const client_id_issued_at = now();
-  const client_name = typeof b.client_name === "string" ? b.client_name : undefined;
+  const client_name = clientName(b.client_name);
   db.prepare("INSERT INTO clients (client_id, client_name, redirect_uris, created_at) VALUES (?, ?, ?, ?)")
     .run(client_id, client_name ?? null, JSON.stringify(b.redirect_uris), client_id_issued_at);
   return {
@@ -137,7 +140,7 @@ const fetchMetadata = async (clientId: string, fetchImpl: typeof fetch, lookup: 
     doc?.client_id !== clientId || !validUris(doc.redirect_uris) ||
     (doc.token_endpoint_auth_method !== undefined && doc.token_endpoint_auth_method !== "none")
   ) fail("invalid-document");
-  const client_name = typeof doc.client_name === "string" ? doc.client_name : undefined;
+  const client_name = clientName(doc.client_name);
   return { client_id: clientId, client_name, redirect_uris: doc.redirect_uris, metadataHost: u.host };
 };
 

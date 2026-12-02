@@ -5,11 +5,11 @@ import { type Client, redirectMatches, registerClient, resolveClient, resourceAl
 import type { Config } from "./config.ts";
 import { safeEqual } from "./crypto.ts";
 import {
-  approveLink, completeLogin, findLink, loginStatus, type LoginStatus, startEmailLogin, verifyEmailCode,
+  approveLink, completeLogin, deadLogin, findLink, loginStatus, startEmailLogin, verifyEmailCode,
 } from "./emaillogin.ts";
 import { exchangeAuthCode, hasConsent, issueAuthCode, recordConsent, refresh, type TokenResult } from "./grants.ts";
 import { jwks } from "./keys.ts";
-import { LoginWaiters } from "./loginwait.ts";
+import { LoginWaiters, type WaitStatus } from "./loginwait.ts";
 import type { Mailer } from "./mail.ts";
 import { consentPage, emailPage, errorPage, linkDonePage, linkGonePage, linkPage, waitPage } from "./pages.ts";
 import { RateLimiter } from "./ratelimit.ts";
@@ -152,16 +152,17 @@ export function createServer(
 
   function signIn(res: ServerResponse, f: { session: Session; authz: string }, email: string) {
     endSession(db, f.session.idHash);
-    waiters.notify(f.session.idHash);
+    waiters.notify(f.session.idHash, "signed_in");
     newSession(db, res, email);
     redirect(res, 303, `/authorize?${f.authz}`);
   }
 
   function wait(req: IncomingMessage, res: ServerResponse) {
-    const send = (status: LoginStatus) => json(res, 200, { status }, { "Cache-Control": "no-store" });
+    const send = (status: WaitStatus) => json(res, 200, { status }, { "Cache-Control": "no-store" });
     const session = getSession(db, req);
-    if (session) waiters.wait(session.idHash, res, send);
-    else send("gone");
+    if (!session) send("gone");
+    else if (session.email) send("signed_in");
+    else waiters.wait(session.idHash, res, send);
   }
 
   // The link token is the secret here, so the form needs no session or CSRF token.
@@ -238,16 +239,22 @@ export function createServer(
         if (!f) return;
         const email = (f.form.get("email") ?? "").trim().toLowerCase();
         const v = await validate(new URLSearchParams(f.authz));
-        // Over the limit the page is unchanged, so it reveals nothing about the address.
-        const ip = clientIp(req);
-        if ("ok" in v && email && limits.emailIp.hit(ip) && limits.emailAddress.hit(email)) {
+        if ("ok" in v && email) {
           const a = v.ok;
-          // Not awaited: the response must not wait on the app's answer or the send.
-          void startEmailLogin(db, mailer, userCheck, cfg.issuer, f.session.idHash, email, {
+          const ip = clientIp(req);
+          const login = {
             clientName: a.client.client_name ?? a.client.client_id,
             clientHost: a.client.metadataHost ?? "registered client",
             resource: a.resource, ip, userAgent: req.headers["user-agent"] ?? "",
-          }).catch((e) => log(`error sign-in mail ${e instanceof Error ? e.name : "unknown"}`));
+          };
+          if (limits.emailIp.hit(ip) && limits.emailAddress.hit(email)) {
+            // Not awaited: the response must not wait on the app's answer or the send.
+            void startEmailLogin(db, mailer, userCheck, cfg.issuer, f.session.idHash, email, login)
+              .catch((e) => log(`error sign-in mail ${e instanceof Error ? e.name : "unknown"}`));
+          } else {
+            // Over the limit the page and /login/wait look the same, so they reveal nothing about the address.
+            deadLogin(db, f.session.idHash, email, login);
+          }
           waiters.notify(f.session.idHash);
         }
         return html(res, 200, waitPage(f.session.csrf, f.authz), "ok" in v ? v.ok.redirect_uri : undefined);

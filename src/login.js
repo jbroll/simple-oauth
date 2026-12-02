@@ -11,7 +11,10 @@ async function waitForApproval() {
       await pause(5000);
       continue;
     }
-    if (status === "approved") return document.querySelector('form[action="/login/complete"]').submit();
+    const complete = document.querySelector('form[action="/login/complete"]');
+    if (status === "approved") return complete.submit();
+    // Another tab finished signing in; the shared cookie already carries the signed-in session.
+    if (status === "signed_in") return location.assign("/authorize?" + complete.elements.authz.value);
     if (status === "gone") {
       const p = document.getElementById("wait-status");
       p.textContent = "This sign-in request has expired or was used up. Start again from the application.";

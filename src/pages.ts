@@ -1,4 +1,9 @@
+import { MAX_CLIENT_NAME } from "./clients.ts";
+import type { LinkView } from "./emaillogin.ts";
+
 const esc = (s: string): string => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+// Names registered before the cap may be longer.
+const name = (s: string): string => s.slice(0, MAX_CLIENT_NAME);
 
 const page = (title: string, body: string): string => `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -34,10 +39,17 @@ export const waitPage = (csrf: string, authz: string, error?: string): string =>
     form("/login/complete", csrf, authz, "<button>Continue</button>") +
     `<script src="/login.js" defer></script>`);
 
-export const linkPage = (token: string, p: { clientName: string; clientHost: string; resource: string; ip: string; userAgent: string }): string =>
+const ago = (seconds: number): string => {
+  const m = Math.floor(seconds / 60);
+  return m < 1 ? "less than a minute ago" : m === 1 ? "1 minute ago" : `${m} minutes ago`;
+};
+
+export const linkPage = (token: string, p: LinkView): string =>
   page("Sign in?",
-    `<p>${esc(p.clientName)} (${esc(p.clientHost)}) asked to sign you in to ${esc(p.resource)}.</p>` +
-    `<p>The request came from ${esc(p.ip)} using ${esc(p.userAgent || "an unknown browser")}.</p>` +
+    `<p>Sign in as ${esc(p.email)} to ${esc(p.resource)}?</p>` +
+    `<p>Requested ${ago(p.ageSeconds)} from ${esc(p.ip)}.</p>` +
+    `<p>Reported by the browser that asked: app ${esc(name(p.clientName))} (${esc(p.clientHost)}), ` +
+    `browser ${esc(p.userAgent || "unknown")}.</p>` +
     "<p>Sign in only if you started this yourself.</p>" +
     `<form method="post" action="/login/link"><input type="hidden" name="t" value="${esc(token)}"><button>Sign in</button></form>`);
 
@@ -51,7 +63,7 @@ export const consentPage = (csrf: string, authz: string, p: {
   clientName: string; clientHost: string; resource: string; email: string; redirectHost: string;
 }): string =>
   page("Allow access?",
-    `<p>${esc(p.clientName)} (${esc(p.clientHost)}) wants to access ${esc(p.resource)} as ${esc(p.email)}. ` +
+    `<p>${esc(name(p.clientName))} (${esc(p.clientHost)}) wants to access ${esc(p.resource)} as ${esc(p.email)}. ` +
     `It will return to ${esc(p.redirectHost)}.</p>` +
     form("/consent", csrf, authz,
       `<button name="decision" value="approve">Approve</button> <button name="decision" value="deny">Deny</button>`));

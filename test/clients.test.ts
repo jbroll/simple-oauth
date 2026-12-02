@@ -4,7 +4,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDb } from "../src/db.ts";
-import { redirectAllowed, redirectMatches, registerClient, resolveClient, resourceAllowed } from "../src/clients.ts";
+import { MAX_CLIENT_NAME, redirectAllowed,redirectMatches, registerClient, resolveClient, resourceAllowed } from "../src/clients.ts";
 
 const tmpDb = () => openDb(join(mkdtempSync(join(tmpdir(), "so-")), "db.sqlite"));
 const cimdId = "https://app.example.com/oauth/client.json";
@@ -72,6 +72,13 @@ test("registerClient stores a public client", () => {
   const row = db.prepare("SELECT * FROM clients WHERE client_id = ?").get(json.client_id as string);
   assert.equal(row?.client_name, "CLI");
   assert.equal(row?.redirect_uris, '["http://localhost/callback"]');
+});
+
+test("registerClient keeps the first 100 characters of client_name", () => {
+  const db = tmpDb();
+  const r = registerClient(db, { client_name: "x".repeat(500), redirect_uris: ["http://localhost/callback"] });
+  const row = db.prepare("SELECT client_name FROM clients WHERE client_id = ?").get((r.json as { client_id: string }).client_id);
+  assert.equal(row?.client_name, "x".repeat(MAX_CLIENT_NAME));
 });
 
 test("registerClient rejects bad metadata", () => {
