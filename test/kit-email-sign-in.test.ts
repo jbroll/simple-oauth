@@ -61,6 +61,8 @@ test("provider carries the spec values and strips trailing slashes", () => {
     pkce: true,
     issuer: "https://auth.example.com",
     requireIssuerValidation: true,
+    discoveryUrl: "https://auth.example.com/.well-known/oauth-authorization-server",
+    requireIdTokenVerification: true,
     scopes: [],
     authorizationUrlParams: { resource, prompt: "login" },
   });

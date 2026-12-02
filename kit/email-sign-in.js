@@ -17,6 +17,11 @@ export function emailSignInProvider({ issuer, origin, redirectUri }) {
     pkce: true,
     issuer,
     requireIssuerValidation: true,
+    // better-auth 1.7 learns the issuer only from discovery, and checks the callback's iss against it.
+    // Requiring a usable jwks_uri makes a failed fetch skip the provider (retried per request) instead of
+    // leaving it without the iss check.
+    discoveryUrl: `${issuer}/.well-known/oauth-authorization-server`,
+    requireIdTokenVerification: true,
     scopes: [],
     authorizationUrlParams: { resource, prompt: "login" },
     async getUserInfo({ accessToken }) {

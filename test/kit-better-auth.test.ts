@@ -29,6 +29,17 @@ async function startIssuer() {
   const state = { sub: "", jwksUp: true };
   const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString("base64url");
   const server = createServer((req, res) => {
+    if (req.url === "/.well-known/oauth-authorization-server") {
+      return void res.writeHead(200, { "Content-Type": "application/json" }).end(
+        JSON.stringify({
+          issuer,
+          authorization_endpoint: `${issuer}/authorize`,
+          token_endpoint: `${issuer}/token`,
+          jwks_uri: `${issuer}/jwks.json`,
+          authorization_response_iss_parameter_supported: true,
+        }),
+      );
+    }
     if (req.url === "/jwks.json") {
       if (!state.jwksUp) return void res.writeHead(503).end();
       return void res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ keys: [jwk] }));
@@ -116,12 +127,12 @@ const googleSignIn = (email: string) => {
   return post("/api/auth/sign-in/social", { provider: "google", idToken: { token: "stub" } });
 };
 
-async function emailSignIn(sub: string) {
+async function emailSignIn(sub: string, iss?: string) {
   issuerStub.state.sub = sub;
   const start = await startSignIn();
   const { url } = (await start.json()) as { url: string };
   const state = new URL(url).searchParams.get("state") ?? "";
-  const q = new URLSearchParams({ code: "c", state, iss: issuerStub.issuer });
+  const q = new URLSearchParams({ code: "c", state, iss: iss ?? issuerStub.issuer });
   return fetch(`${base}/api/auth/callback/auth-rkroll?${q}`, {
     headers: { Cookie: cookiesOf(start) },
     redirect: "manual",
@@ -222,6 +233,13 @@ describe("email sign-in through a real better-auth", () => {
   test("redirects to the error callback when the issuer's keys cannot be fetched", async () => {
     issuerStub.state.jwksUp = false;
     const res = await emailSignIn("new@example.com");
+    assert.equal(res.status, 302);
+    assert.match(res.headers.get("location") ?? "", /^\/sign-in-error\?error=/);
+    assert.equal(rows("SELECT id FROM user").length, 0);
+  });
+
+  test("refuses a callback whose iss differs from the issuer", async () => {
+    const res = await emailSignIn("new@example.com", "https://evil.example");
     assert.equal(res.status, 302);
     assert.match(res.headers.get("location") ?? "", /^\/sign-in-error\?error=/);
     assert.equal(rows("SELECT id FROM user").length, 0);

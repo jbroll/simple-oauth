@@ -21,6 +21,8 @@ export type EmailSignInProvider = {
   pkce: true;
   issuer: string;
   requireIssuerValidation: true;
+  discoveryUrl: string;
+  requireIdTokenVerification: true;
   scopes: string[];
   authorizationUrlParams: { resource: string; prompt: "login" };
   getUserInfo(tokens: { accessToken?: string }): Promise<{ id: string; email: string; name: string; emailVerified: true } | null>;
