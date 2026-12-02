@@ -152,6 +152,30 @@ createServer(async (req, res) => {
 
 Access tokens are EdDSA (Ed25519) JWTs valid for 900 seconds. A rotated signing key stays in the JWKS for 900 seconds so tokens it signed still verify.
 
+### Email sign-in export
+
+`simple-oauth/kit/email-sign-in` lets an app offer "Sign in with email" through this server. It imports only `simple-oauth/kit` code and Node built-ins. The app is a public client identified by a metadata document at `<origin>/.well-known/oauth-client.json`, so it needs no registration. The server must list the app's origin in `origins`. For such a client the server skips the consent page.
+
+```js
+import { emailSignIn } from "simple-oauth/kit/email-sign-in";
+
+const email = emailSignIn({
+  issuer: "https://auth.rkroll.com",
+  origin: "https://app.rkroll.com",
+  clientName: "My app",
+  redirectUri: "https://app.rkroll.com/api/auth/oauth2/callback/auth-rkroll",
+  isAllowed: (address) => users.has(address),
+});
+// In the request handler: if (email.handle(req, res)) return;
+// Pass email.provider to better-auth's genericOAuth plugin.
+```
+
+`issuer` and `origin` have any trailing `/` removed. The client ID is `origin + "/.well-known/oauth-client.json"` and the resource is `origin + "/"`.
+
+- `emailSignInProvider({ issuer, origin, redirectUri })` returns a plain config object for better-auth's `genericOAuth`: `providerId` `auth-rkroll`, `clientId`, `authorizationUrl` (`issuer/authorize`), `tokenUrl` (`issuer/token`), `redirectURI`, `pkce: true`, `issuer`, `requireIssuerValidation: true`, `scopes: []`, and `authorizationUrlParams` `{ resource, prompt: "login" }`. `prompt=login` makes the server ask for the email again even when a session exists. Its `getUserInfo({ accessToken })` verifies the token with `verifyAccessToken(accessToken, resource, issuer)` and returns `{ id, email, name, emailVerified: true }`, all three of the first set to the token's `sub`. It returns `null` if the token is missing or fails verification, or the JWKS cannot be fetched.
+- `clientMetadataHandler({ origin, clientName, redirectUri })` returns `(req, res) => boolean`. It serves the metadata document (`client_id`, `client_name`, `redirect_uris: [redirectUri]`, `token_endpoint_auth_method: "none"`, `grant_types: ["authorization_code"]`, `response_types: ["code"]`) as `application/json` on `GET`, answers other methods with `405` and `Allow: GET`, and returns `false` for any other path.
+- `emailSignIn({ issuer, origin, clientName, redirectUri, isAllowed })` returns `{ provider, handle, resource, clientId }`. `handle` serves the metadata document and the [user check](#user-check) for `resource`, and returns `false` for other paths.
+
 ## Admin CLI
 
 `npm run admin -- <command>` (or `simple-oauth-admin <command>` when installed) reads the same config file as the server and works on its database. Output is tab-separated lines. Exit code 0 on success, 1 when a grant ID does not exist, 2 for an unknown command or missing argument (usage is printed).

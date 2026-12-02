@@ -7,6 +7,10 @@
     "./kit": {
       "types": "./kit/resource-server.d.ts",
       "default": "./kit/resource-server.js"
+    },
+    "./kit/email-sign-in": {
+      "types": "./kit/email-sign-in.d.ts",
+      "default": "./kit/email-sign-in.js"
     }
   },
   "bin": {
