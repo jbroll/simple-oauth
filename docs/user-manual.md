@@ -176,6 +176,43 @@ const email = emailSignIn({
 - `clientMetadataHandler({ origin, clientName, redirectUri })` returns `(req, res) => boolean`. It serves the metadata document (`client_id`, `client_name`, `redirect_uris: [redirectUri]`, `token_endpoint_auth_method: "none"`, `grant_types: ["authorization_code"]`, `response_types: ["code"]`) as `application/json` on `GET`, answers other methods with `405` and `Allow: GET`, and returns `false` for any other path.
 - `emailSignIn({ issuer, origin, clientName, redirectUri, isAllowed })` returns `{ provider, handle, resource, clientId }`. `handle` serves the metadata document and the [user check](#user-check) for `resource`, and returns `false` for other paths.
 
+### better-auth export
+
+`simple-oauth/kit/better-auth` wires email sign-in into a better-auth app. It does not import better-auth; the app passes in its `genericOAuth` plugin function. It is tested against better-auth 1.6.35.
+
+```js
+import { betterAuth } from "better-auth";
+import { genericOAuth } from "better-auth/plugins/generic-oauth";
+import { emailSignInAuthOptions } from "simple-oauth/kit/better-auth";
+
+const email = emailSignInAuthOptions({
+  genericOAuth,
+  issuer: "https://auth.rkroll.com",
+  clientName: "My app",
+  isAllowed: (address) => users.has(address),
+  baseURL: "https://app.rkroll.com/api/auth",
+});
+const auth = betterAuth({
+  baseURL: "https://app.rkroll.com/api/auth",
+  plugins: [email.plugin],
+  account: email.account,
+  databaseHooks: { account: { create: { before: email.onAccountCreating, after: email.onAccountCreated } } },
+  // database, secret, other providers...
+});
+// In the request handler, ahead of better-auth's routes: if (email.handle(req, res)) return;
+```
+
+`emailSignInAuthOptions({ genericOAuth, issuer, clientName, isAllowed, baseURL })` calls `emailSignIn` with the origin of `baseURL` and the redirect URI `<origin>/api/auth/oauth2/callback/auth-rkroll`, so better-auth must be mounted at `/api/auth`. It returns:
+
+- `plugin`: `genericOAuth({ config: [provider] })`.
+- `account`: `accountLinking` with `enabled: true`, `trustedProviders: ["auth-rkroll"]` and `requireLocalEmailVerified: false`, so an email sign-in lands in the existing user with that email (matched case-insensitively by better-auth), verified or not.
+- `onAccountCreating` and `onAccountCreated`, the `databaseHooks.account.create` `before` and `after` hooks. When an `auth-rkroll` account is linked to a user whose email was not verified, they mark the email verified, delete the user's password (`credential` account) and delete every session of that user except the one the sign-in creates. Whoever registered the address with a password loses it; the owner can set a new one by reset. A user whose email was already verified keeps the password. Because `requireLocalEmailVerified: false` applies to every provider, the before hook refuses a link from any other provider (Google, Apple and so on) to an unverified user who already has an account, as better-auth would by default.
+- `handle`: the `emailSignIn` handler for the metadata document and the user check.
+
+The hooks pass state from before to after through a `WeakMap` keyed on better-auth's hook context, which is one object per request. A link whose insert fails leaves nothing behind, so a later link to the same user, once verified, does not remove its password.
+
+If the issuer's keys cannot be fetched or the token fails verification, better-auth redirects to the sign-in's `errorCallbackURL` with an `error` parameter, and no user is created.
+
 ## Admin CLI
 
 `npm run admin -- <command>` (or `simple-oauth-admin <command>` when installed) reads the same config file as the server and works on its database. Output is tab-separated lines. Exit code 0 on success, 1 when a grant ID does not exist, 2 for an unknown command or missing argument (usage is printed).

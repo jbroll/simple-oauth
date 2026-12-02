@@ -21,6 +21,8 @@ One Node process, one SQLite file, no build step. Each module in `src/` is a set
 - `server.ts`: routing, body limits, CSRF, rate limits, the authorize flow, and the request log.
 - `main.ts`: wires config, database, first signing key, mailer and user check, then listens.
 - `kit/resource-server.js`: separate, dependency-free module imported by resource servers to verify access tokens and answer user checks.
+- `kit/email-sign-in.js`: the better-auth provider config, client metadata document and combined handler for apps that sign people in through this server.
+- `kit/better-auth.js`: the better-auth plugin, account-linking options and account-create hooks built on `email-sign-in.js`. Apps import it by git URL instead of keeping their own copies.
 
 `createServer` takes the mailer and the user check as arguments so tests can stub both, and an optional `{ waitMs }` that shortens the `/login/wait` hold in tests.
 
@@ -56,7 +58,7 @@ Any failure to get a clear answer (status, timeout, redirect, bad or oversized b
 
 ## Why the kit is plain JavaScript
 
-Node does not strip types from files under `node_modules`, so a resource server that installs the kit as a dependency could not run a `.ts` file. The kit is `.js` with a hand-written `.d.ts`, and uses only `node:crypto` and `fetch` so it adds no dependencies. `examples/stub-mcp.ts` imports it the same way a real resource server would.
+Node does not strip types from files under `node_modules`, so a resource server that installs the kit as a dependency could not run a `.ts` file. The kit is `.js` with a hand-written `.d.ts`, and uses only `node:crypto` and `fetch` so it adds no dependencies. `kit/better-auth.js` takes better-auth's `genericOAuth` as an argument rather than importing it, so the app's own better-auth is the only copy; better-auth and better-sqlite3 are dev dependencies for its tests. `examples/stub-mcp.ts` imports it the same way a real resource server would.
 
 ## Why loopback redirect ports are ignored
 

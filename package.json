@@ -11,6 +11,10 @@
     "./kit/email-sign-in": {
       "types": "./kit/email-sign-in.d.ts",
       "default": "./kit/email-sign-in.js"
+    },
+    "./kit/better-auth": {
+      "types": "./kit/better-auth.d.ts",
+      "default": "./kit/better-auth.js"
     }
   },
   "bin": {
@@ -29,8 +33,11 @@
     "nodemailer": "^10.6.2"
   },
   "devDependencies": {
+    "@types/better-sqlite3": "^7.6.13",
     "@types/node": "^26.6.11",
     "@types/nodemailer": "^8.0.2",
+    "better-auth": "1.6.35",
+    "better-sqlite3": "^12.11.1",
     "typescript": "^7.0.2"
   }
 }
