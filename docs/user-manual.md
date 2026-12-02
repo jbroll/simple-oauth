@@ -61,8 +61,8 @@ One email per attempt, with the subject "Sign in to <resource host>", holds a si
 
 - The request belongs to the browser session that submitted the email. Submitting again from the same session replaces it, and the old link and code stop working.
 - The link is `<issuer>/login/link?t=<token>` with a 32-byte random token. The link and code are stored only as SHA-256 hashes, last 10 minutes, and are single use. Using either one uses up both.
-- `GET /login/link` changes nothing, so mail scanners that prefetch links cannot approve a sign-in. It shows a confirm page naming the client, the resource, and the IP address and browser that asked. Its Sign in button posts the token to `POST /login/link`, which approves the request and says "Signed in. Go back to the window where you started." An expired, used or unknown link shows a page saying the link is no longer valid.
-- The waiting page shows the code form and a Continue button. `/login.js` long-polls `GET /login/wait`, which answers `{"status":"approved"|"pending"|"gone"}` with `Cache-Control: no-store`. It answers at once unless the request is pending, and otherwise holds for up to 25 seconds, answering as soon as the link is approved. A newer wait from the same session answers the older one with `pending`. Without a session the answer is `gone`. On `approved` the script submits the Continue form; on `gone` it tells the person to start again.
+- `GET /login/link` changes nothing, so mail scanners that prefetch links cannot approve a sign-in. It shows a confirm page naming the email and resource, how long ago the request was made and from which IP address, and, as reported by the browser that asked, the client (name cut to 100 characters) and browser. Its Sign in button posts the token to `POST /login/link`, which approves the request and says "Signed in. Go back to the window where you started." Pressing Sign in again gets the same answer until the waiting window finishes signing in. An expired, used or unknown link shows a page saying the link is no longer valid.
+- The waiting page shows the code form and a Continue button. `/login.js` long-polls `GET /login/wait`, which answers `{"status":"approved"|"pending"|"gone"|"signed_in"}` with `Cache-Control: no-store`. It answers at once unless the request is pending, and otherwise holds for up to 25 seconds, answering as soon as the link is approved. A newer wait from the same session answers the older one with `pending`. Without a session the answer is `gone`. A session that has already signed in, for example from another tab, answers `signed_in`. On `approved` the script submits the Continue form; on `signed_in` it goes to `/authorize`; on `gone` it tells the person to start again.
 - `POST /login/complete` (the Continue button) signs in when the session's request is approved. Otherwise it shows the waiting page again with "The sign-in link has not been approved yet."
 - `POST /login/code` takes the code. After 5 wrong codes the request is dropped.
 
@@ -90,7 +90,7 @@ Counted in memory, per hour, reset on restart:
 | Checking a sign-in code or approving a link, together | 30 per IP |
 | `POST /register` | 20 per IP |
 
-Over the send limit the waiting page is shown as usual but no mail is sent. Over the check limit the waiting page or the link page shows an error with status `429`. Over the register limit the response is `429` `too_many_requests`.
+Over the send limit the waiting page is shown as usual and `/login/wait` answers `pending`, but no mail is sent. Over the check limit the waiting page or the link page shows an error with status `429`. Over the register limit the response is `429` `too_many_requests`.
 
 ## Clients
 
@@ -106,7 +106,7 @@ URIs with a fragment or userinfo are refused. A requested redirect URI must equa
 
 A client gets an ID in one of two ways:
 
-- Dynamic registration (RFC 7591). `redirect_uris` is required. `token_endpoint_auth_method`, if sent, must be `none`, and `grant_types` may contain only `authorization_code` and `refresh_token`. Errors are `400` `invalid_redirect_uri` or `invalid_client_metadata`; success is `201` with the new `client_id`.
+- Dynamic registration (RFC 7591). `redirect_uris` is required. `client_name` is kept to its first 100 characters, as it is from a metadata document. `token_endpoint_auth_method`, if sent, must be `none`, and `grant_types` may contain only `authorization_code` and `refresh_token`. Errors are `400` `invalid_redirect_uri` or `invalid_client_metadata`; success is `201` with the new `client_id`.
 - Client ID metadata document. A `client_id` that is an `https` URL is fetched as the client's metadata. The URL must use port 443, have a path, and have no fragment; its host must not be an IP address or `localhost` and must not resolve to a loopback, private, link-local, CGNAT or unspecified address. The fetch does not follow redirects, times out after 5 seconds, and reads at most 10 240 bytes. The document must be JSON with `client_id` equal to the URL and allowed `redirect_uris`. The consent screen shows the URL's host, since `client_name` is self-asserted.
 
 ## Tokens

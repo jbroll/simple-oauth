@@ -436,8 +436,9 @@ test("a link approved from a browser with no session signs in the waiting window
   let res = await fetch(link);
   assert.equal(res.status, 200);
   const confirm = await res.text();
-  assert.match(confirm, /Test App \(registered client\) asked to sign you in to https:\/\/code\.rkroll\.com\/mcp/);
-  assert.match(confirm, /127\.0\.0\.1 using &#60;b&#62;Agent&#60;\/b&#62;/);
+  assert.match(confirm, /Sign in as a@example\.com to https:\/\/code\.rkroll\.com\/mcp\?/);
+  assert.match(confirm, /Requested less than a minute ago from 127\.0\.0\.1\./);
+  assert.match(confirm, /app Test App \(registered client\), browser &#60;b&#62;Agent&#60;\/b&#62;/);
   assert.match(confirm, /action="\/login\/link"/);
 
   res = await approve(base, token);
@@ -452,7 +453,7 @@ test("a link approved from a browser with no session signs in the waiting window
   assert.equal(res.status, 303);
   assert.equal(res.headers.get("location"), `/authorize?${q}`);
   assert.match(await (await b(`/authorize?${q}`)).text(), /wants to access https:\/\/code\.rkroll\.com\/mcp as a@example\.com/);
-  assert.equal(await waitStatus(await b("/login/wait")), "gone");
+  assert.equal(await waitStatus(await b("/login/wait")), "signed_in");
   assert.ok(!logs.some((l) => l.includes(token) || l.includes("?")), "token or query in log");
 });
 
@@ -477,12 +478,47 @@ test("an expired link is no longer valid", async (t) => {
   assert.match(await res.text(), /no longer valid/);
 });
 
-test("a link works once", async (t) => {
+test("a link shows once, a repeat Sign in gets the same answer, and it is dead after sign-in", async (t) => {
   const { base, sent } = await setup(t);
-  const { link, t: token } = await startLogin(base, sent, authzParams(await register(base)).toString());
+  const q = authzParams(await register(base)).toString();
+  const { b, html, link, t: token } = await startLogin(base, sent, q);
   assert.equal((await approve(base, token)).status, 200);
-  assert.equal((await approve(base, token)).status, 400);
   assert.equal((await fetch(link)).status, 400);
+  assert.equal((await approve(base, token)).status, 200);
+  assert.equal((await b("/login/complete", post({ csrf: csrfOf(html), authz: q }))).status, 303);
+  assert.equal((await approve(base, token)).status, 400);
+});
+
+test("the link page cuts a long stored client name to 100 characters", async (t) => {
+  const { base, db, sent } = await setup(t);
+  const { link } = await startLogin(base, sent, authzParams(await register(base)).toString());
+  db.prepare("UPDATE email_logins SET client_name = ?").run("n".repeat(300));
+  const html = await (await fetch(link)).text();
+  assert.ok(html.includes(`app ${"n".repeat(100)} (`));
+});
+
+test("over the per-address limit no mail is sent and /login/wait still answers pending", async (t) => {
+  const { base, sent } = await setup(t, 200);
+  const q = authzParams(await register(base)).toString();
+  for (let i = 0; i < 5; i++) await startLogin(base, sent, q);
+  const mails = sent.length;
+  const b = browser(base);
+  const csrf = csrfOf(await (await b(`/authorize?${q}`)).text());
+  const res = await b("/login/email", post({ csrf, email: "a@example.com", authz: q }));
+  assert.equal(res.status, 200);
+  assert.match(await res.text(), /action="\/login\/complete"/);
+  assert.equal(await waitStatus(await b("/login/wait")), "pending");
+  assert.equal(sent.length, mails);
+});
+
+test("signing in with the code answers the session's pending wait with signed_in", async (t) => {
+  const { base, sent } = await setup(t, 10_000);
+  const q = authzParams(await register(base)).toString();
+  const { b, html, code } = await startLogin(base, sent, q);
+  const waiting = b("/login/wait");
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal((await b("/login/code", post({ csrf: csrfOf(html), code, authz: q }))).status, 303);
+  assert.equal(await waitStatus(await waiting), "signed_in");
 });
 
 test("the code fails after the link was approved", async (t) => {

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDb } from "../src/db.ts";
 import {
-  approveLink, completeLogin, findLink, loginStatus, startEmailLogin, verifyEmailCode,
+  approveLink, completeLogin, deadLogin, findLink, loginStatus, startEmailLogin, verifyEmailCode,
 } from "../src/emaillogin.ts";
 import { createMailer, type Mailer } from "../src/mail.ts";
 import type { UserCheck } from "../src/usercheck.ts";
@@ -119,24 +119,46 @@ test("findLink shows the request and changes nothing", async () => {
   const { db, start, tokenOf, rows } = setup();
   await start("s1", "a@example.com");
   const before = JSON.stringify(rows());
-  assert.deepEqual(findLink(db, tokenOf(), 1001), REQ);
+  assert.deepEqual(findLink(db, tokenOf(), 1061), { ...REQ, email: "a@example.com", ageSeconds: 61 });
   assert.equal(JSON.stringify(rows()), before);
   assert.equal(findLink(db, "nope", 1001), null);
 });
 
-test("approving the link once makes the session approved and uses up link and code", async () => {
+test("approving the link makes the session approved and uses up the code; a repeat approve answers the same until completion", async () => {
   const { db, start, tokenOf, codeOf } = setup();
   await start("s1", "a@example.com");
   const token = tokenOf();
   assert.equal(loginStatus(db, "s1", 1001), "pending");
   assert.equal(approveLink(db, token, 1001), "s1");
   assert.equal(loginStatus(db, "s1", 1002), "approved");
-  assert.equal(approveLink(db, token, 1002), null);
+  assert.equal(approveLink(db, token, 1002), "s1");
   assert.equal(findLink(db, token, 1002), null);
   assert.equal(verifyEmailCode(db, "s1", codeOf(), 1002), null);
   assert.equal(completeLogin(db, "s1", 1003), "a@example.com");
   assert.equal(loginStatus(db, "s1", 1004), "gone");
+  assert.equal(approveLink(db, token, 1004), null);
   assert.equal(completeLogin(db, "s1", 1004), null);
+});
+
+test("a dead login is pending and no code signs it in", () => {
+  const { db, sent } = setup();
+  deadLogin(db, "s1", "a@example.com", REQ, 1000);
+  assert.equal(sent.length, 0);
+  assert.equal(loginStatus(db, "s1", 1001), "pending");
+  for (const code of ["000000", "123456", ""]) assert.equal(verifyEmailCode(db, "s1", code, 1001), null);
+});
+
+test("a denied request whose check answers late does not blank a newer request on the same session", async () => {
+  const { db, sent, codeOf } = setup();
+  const mailer = async (to: string, subject: string, text: string) => { sent.push({ to, subject, text }); };
+  let release!: () => void;
+  const slow: UserCheck = (email) =>
+    email === "x@example.com" ? new Promise((r) => { release = () => r("denied"); }) : Promise.resolve("allowed");
+  const first = startEmailLogin(db, mailer, slow, ISSUER, "s1", "x@example.com", REQ, 1000);
+  await startEmailLogin(db, mailer, slow, ISSUER, "s1", "a@example.com", REQ, 1001);
+  release();
+  await first;
+  assert.equal(verifyEmailCode(db, "s1", codeOf(), 1002), "a@example.com");
 });
 
 test("completeLogin before approval returns null and keeps the request", async () => {
