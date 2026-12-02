@@ -18,7 +18,6 @@
 - Oversized request bodies are drained, not destroyed.
 - emaillogin logs through `console.error`, not the server's injected log.
 - Revoking an unknown client exits 0 silently.
-- Resources on rkroll.com may name any port, so a signed-in user can make the auth server send a user-check GET to any port and path on an rkroll.com host and time the response. symon.rkroll.com:3344 is a real app on a non-default port, so a port rule needs an explicit allowlist.
 - The stub MCP server answers unknown notifications with 200 and an error instead of 202.
 
 ## Tests

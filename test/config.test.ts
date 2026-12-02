@@ -47,6 +47,14 @@ test("throws on wrong types", () => {
   assert.throws(() => load({ issuer: null }), /config:/);
   assert.throws(() => load({ port: "8080" }), /config:/);
   assert.throws(() => load({ mail: null }), /config:/);
-  assert.throws(() => load({ resourceDomain: ["rkroll.com"] }), /config:/);
   assert.throws(() => load({ mail: { transport: "smtp", from: "a@b.c", host: "h", port: 25 } }), /config: "mail.secure"/);
+});
+
+test("origins must be https origins, or http on a loopback host", () => {
+  const origins = ["https://a.rkroll.com", "http://localhost:3000"];
+  assert.deepEqual(load({ origins }).origins, origins);
+  for (const bad of ["x", ["https://a.rkroll.com/"], ["https://a.rkroll.com/path"], ["http://a.rkroll.com"]]) {
+    assert.throws(() => load({ origins: bad }), /config: "origins"/, JSON.stringify(bad));
+  }
+  assert.throws(() => load({ origins: undefined, resourceDomain: "rkroll.com" }), /config: "origins"/);
 });

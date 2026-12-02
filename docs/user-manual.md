@@ -40,17 +40,17 @@ Request bodies over 16 KB get `413`.
 1. `client_id` resolves to a registered client or a client ID metadata document.
 2. `redirect_uri` matches one of the client's URIs.
 3. `response_type` is `code`, `code_challenge` is present, and the method is `S256`.
-4. `resource` is a canonical `https` URL on `resourceDomain` or one of its subdomains.
+4. `resource` is a canonical URL (lowercase host, no default port, userinfo, query or fragment) whose origin is in `origins`.
 5. `scope` is a space-separated subset of the configured `scopes`. Without it, all configured scopes are granted.
 
 If check 1 or 2 fails, the browser gets a `400` error page and is never redirected. If check 3, 4 or 5 fails, it is redirected to `redirect_uri` with `error` set to `invalid_request`, `invalid_target` or `invalid_scope`, plus `state` and `iss`.
 
 Then:
 
-1. Without a signed-in session, the browser gets an email form. Submitting it shows the waiting page ("Check your email"). The page is the same whether or not the app allows the address, and is sent before the app is asked. Only addresses the app allows receive an email (see [User check](#user-check)). See [Email sign-in](#email-sign-in).
-2. Approving the link or entering the correct code ends the anonymous session and starts a new signed-in one, then returns to `/authorize`.
+1. Without a signed-in session, the browser gets an email form. With `prompt=login` and a signed-in session, the server ends that session first and shows the email form on a new anonymous one, so the person signs in again even within the 24 hours. Other `prompt` values are ignored. Submitting it shows the waiting page ("Check your email"). The page is the same whether or not the app allows the address, and is sent before the app is asked. Only addresses the app allows receive an email (see [User check](#user-check)). See [Email sign-in](#email-sign-in).
+2. Approving the link or entering the correct code ends the anonymous session and starts a new signed-in one, then returns to `/authorize` with `prompt` removed from the query, so the new session is not ended again.
 3. With a signed-in session, the app is asked whether the email may use it. If it says no or does not answer, the browser is redirected to `redirect_uri` with `error=access_denied`, `state` and `iss`. This covers a session started for a different app.
-4. The first time an email approves a client for a resource, a consent page names the client (its `client_name`, and the metadata document's host or "registered client"), the resource, the email, and the host it will return to. Deny redirects with `error=access_denied`.
+4. The first time an email approves a client for a resource, a consent page names the client (its `client_name`, and the metadata document's host or "registered client"), the resource, the email, and the host it will return to. Deny redirects with `error=access_denied`. Our own apps skip this page and no consent is recorded: a client whose `client_id` is an `https` metadata document URL with its origin in `origins`, asking to return to a `redirect_uri` whose origin is also in `origins`. Registered clients and every other client keep the consent page.
 5. With a session and consent, the browser is redirected to `redirect_uri` with `code`, `state` and `iss` (RFC 9207, equal to `issuer`).
 
 The session cookie `sid` is `HttpOnly; Secure; SameSite=Lax`, lasts 24 hours, and holds a random ID whose SHA-256 hash is the database key. Every form carries a CSRF token tied to the session; a missing or wrong token is `403`. The link confirm form is the exception: it carries the link token instead, because it may be opened in a browser with no session. Pages are sent with `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` and `Content-Security-Policy: default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; form-action 'self'`. No page has inline script. The waiting and consent pages also list the validated `redirect_uri` origin in `form-action`, because browsers apply it to the redirects that follow a form post, and those end at the client.
@@ -62,7 +62,7 @@ One email per attempt, with the subject "Sign in to <resource host>", holds a si
 - The request belongs to the browser session that submitted the email. Submitting again from the same session replaces it, and the old link and code stop working.
 - The link is `<issuer>/login/link?t=<token>` with a 32-byte random token. The link and code are stored only as SHA-256 hashes, last 10 minutes, and are single use. Using either one uses up both.
 - `GET /login/link` changes nothing, so mail scanners that prefetch links cannot approve a sign-in. It shows a confirm page naming the email and resource, how long ago the request was made and from which IP address, and, as reported by the browser that asked, the client (name cut to 100 characters) and browser. Its Sign in button posts the token to `POST /login/link`, which approves the request and says "Signed in. Go back to the window where you started." Pressing Sign in again gets the same answer until the waiting window finishes signing in. An expired, used or unknown link shows a page saying the link is no longer valid.
-- The waiting page shows the code form and a Continue button. `/login.js` long-polls `GET /login/wait`, which answers `{"status":"approved"|"pending"|"gone"|"signed_in"}` with `Cache-Control: no-store`. It answers at once unless the request is pending, and otherwise holds for up to 25 seconds, answering as soon as the link is approved. A newer wait from the same session answers the older one with `pending`. Without a session the answer is `gone`. A session that has already signed in, for example from another tab, answers `signed_in`. On `approved` the script submits the Continue form; on `signed_in` it goes to `/authorize`; on `gone` it tells the person to start again.
+- The waiting page shows the code form and a Continue button. `/login.js` long-polls `GET /login/wait`, which answers `{"status":"approved"|"pending"|"gone"|"signed_in"}` with `Cache-Control: no-store`. It answers at once unless the request is pending, and otherwise holds for up to 25 seconds, answering as soon as the link is approved. A newer wait from the same session answers the older one with `pending`. Without a session the answer is `gone`. A session that has already signed in, for example from another tab, answers `signed_in`. On `approved` the script submits the Continue form; on `signed_in` it goes to `/authorize` without `prompt`; on `gone` it tells the person to start again.
 - `POST /login/complete` (the Continue button) signs in when the session's request is approved. Otherwise it shows the waiting page again with "The sign-in link has not been approved yet."
 - `POST /login/code` takes the code. After 5 wrong codes the request is dropped.
 
@@ -100,7 +100,7 @@ Redirect URIs must be one of:
 
 - exactly `https://claude.ai/api/mcp/auth_callback`
 - any `http://localhost` or `http://127.0.0.1` URI, on any port
-- any `https` URI whose host is `rkroll.com` or ends in `.rkroll.com`
+- any `https` URI whose origin is in `origins`
 
 URIs with a fragment or userinfo are refused. A requested redirect URI must equal a registered one exactly, except that for `http` on `localhost`, `127.0.0.1` or `[::1]` the port is ignored (RFC 8252).
 

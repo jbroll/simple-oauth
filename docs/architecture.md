@@ -29,12 +29,16 @@ One Node process, one SQLite file, no build step. Each module in `src/` is a set
 1. `GET /authorize` validates the client and `redirect_uri` before anything that could redirect, then PKCE, resource and scope. The original query string travels through the sign-in forms as the hidden `authz` field. The server re-encodes it and only ever appends it to `/authorize?`, so it cannot point the browser elsewhere.
 2. The email form posts to `/login/email`. `emaillogin.ts` writes an `email_logins` row keyed by the session's ID hash, holding the hashed link token and code, the client name, resource, IP and user agent. In the background it asks the app named by `authz`'s resource whether it allows the address and, only if it does, mails the link and code. For any other address it blanks the code hash of that request (matched by its link hash, since a newer request may have replaced the row) and sends nothing; the row stays pending until it expires. Over the send limit the server writes the same kind of dead row without asking the app, so the limit does not show either. The response is sent without waiting for either, and `/login/wait` reports the same status for both, so allowed and unknown addresses answer alike, in the same time.
 3. The waiting page's script long-polls `/login/wait`. A request that is still pending is parked in `loginwait.ts` for up to 25 seconds. Approving the link (`POST /login/link`, from any browser) sets `approved_at` and wakes the parked request, and the script then posts `/login/complete`. Either `/login/complete` on an approved row or a correct code on `/login/code` deletes the row, replaces the anonymous session with a signed-in one (session fixation guard), and returns to `/authorize`. Signing in answers the old session's parked wait with `signed_in`, so another tab moves on. Approval also blocks the code, so whichever is used first uses up both.
-4. With a signed-in session, `/authorize` asks the app again before showing consent or issuing a code. The session lasts 24 hours and may come from signing in for a different app.
+4. With a signed-in session, `/authorize` asks the app again before showing consent or issuing a code. The session lasts 24 hours and may come from signing in for a different app. `prompt=login` ends that session and starts over at the email form; the redirect back to `/authorize` after sign-in, and the waiting page's `signed_in` navigation, drop `prompt` so the new session survives.
 5. `/consent` re-runs the authorize checks on `authz` before recording consent.
 6. `/authorize` then issues a 60-second code. `/token` exchanges it with the PKCE verifier for a JWT access token and an opaque refresh token, and rotates refresh tokens.
 7. A refresh runs reuse detection and the token checks first, then asks the app. The refresh token is spent only after an `allowed` answer, so a check that fails to answer leaves it usable for a retry. The final update requires the token to still be unspent; a refresh that lost a race with another one counts as reuse.
 
 Codes, link tokens, refresh tokens and session IDs are stored and looked up by an indexed SHA-256 hash, so raw secrets are never compared or stored. The 6-digit code is hashed together with the session's ID hash, so it only works in the browser that asked.
+
+## Why our apps skip consent
+
+The consent page protects a person from a client they did not choose. Our own apps sign people in to themselves, so asking whether the app may access the app adds a click and tells nothing. A client counts as ours only when its `client_id` is a metadata document URL on a listed origin and the `redirect_uri` is on a listed origin too, so a registered client or a document hosted elsewhere cannot claim the skip by naming one of our redirect URIs.
 
 ## Why the link only approves
 
@@ -42,7 +46,7 @@ Codes, link tokens, refresh tokens and session IDs are stored and looked up by a
 
 ## User lists live in each app
 
-Each app knows who its users are, so the authorization server asks it instead of keeping a list of its own. The check URL is derived from the resource the same way RFC 9728 metadata is, so a new app needs no configuration here. The resource host is already limited to `resourceDomain`, which is the only guard on where the check request goes.
+Each app knows who its users are, so the authorization server asks it instead of keeping a list of its own. The check URL is derived from the resource the same way RFC 9728 metadata is. The resource's origin must be listed in `origins`, which is the only guard on where the check request goes, so a resource cannot name an arbitrary port or path on another host.
 
 The check JWT is signed with the same key as access tokens, so the app verifies it with the JWKS it already caches. Its header `typ` is `user-check+jwt` rather than `at+jwt`, and `verifyAccessToken` requires `at+jwt`, so a check JWT, which names a user and an audience, can never be replayed as an access token. Both kinds go through one verification function in the kit, parameterized by `typ`.
 

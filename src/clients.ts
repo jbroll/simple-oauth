@@ -8,7 +8,7 @@ type Lookup = (host: string, opts: { all: true }) => Promise<{ address: string; 
 
 const CLAUDE_CALLBACK = "https://claude.ai/api/mcp/auth_callback";
 const MAX_METADATA_BYTES = 10_240;
-const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+export const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 export const MAX_CLIENT_NAME = 100;
 
 const clientName = (v: unknown): string | undefined => (typeof v === "string" ? v.slice(0, MAX_CLIENT_NAME) : undefined);
@@ -21,22 +21,26 @@ const parse = (s: string): URL | null => {
   }
 };
 
-export const redirectAllowed = (uri: string): boolean => {
+export const redirectAllowed = (uri: string, origins: string[]): boolean => {
   const u = parse(uri);
   if (!u || uri.includes("#") || u.username || u.password) return false;
   if (u.protocol === "http:") return u.hostname === "localhost" || u.hostname === "127.0.0.1";
   if (u.protocol !== "https:") return false;
-  return uri === CLAUDE_CALLBACK || onDomain(u, "rkroll.com");
+  return uri === CLAUDE_CALLBACK || origins.includes(u.origin);
 };
 
-const onDomain = (u: URL, domain: string) => u.hostname === domain || u.hostname.endsWith("." + domain);
-
 // The resource becomes the token's exact `aud`, so only the canonical spelling is accepted.
-// Plain http only when the domain itself is loopback, for local development.
-export const resourceAllowed = (resource: string, domain: string): boolean => {
+export const resourceAllowed = (resource: string, origins: string[]): boolean => {
   const u = parse(resource);
   if (!u || u.href !== resource || u.username || u.password || u.search || u.hash) return false;
-  return (u.protocol === "https:" || (u.protocol === "http:" && LOOPBACK_HOSTS.has(domain))) && onDomain(u, domain);
+  return origins.includes(u.origin);
+};
+
+// Registered client_ids are random tokens, so an https client_id means a metadata document.
+export const firstParty = (client: Client, redirectUri: string, origins: string[]): boolean => {
+  const id = parse(client.client_id);
+  const redirect = parse(redirectUri);
+  return id?.protocol === "https:" && origins.includes(id.origin) && !!redirect && origins.includes(redirect.origin);
 };
 
 const withoutPort = (u: URL): string => {
@@ -57,12 +61,12 @@ export const redirectMatches = (registered: string[], requested: string): boolea
 
 const GRANT_TYPES = ["authorization_code", "refresh_token"];
 
-const validUris = (v: unknown): v is string[] =>
-  Array.isArray(v) && v.length > 0 && v.every((u) => typeof u === "string" && redirectAllowed(u));
+const validUris = (v: unknown, origins: string[]): v is string[] =>
+  Array.isArray(v) && v.length > 0 && v.every((u) => typeof u === "string" && redirectAllowed(u, origins));
 
-export const registerClient = (db: DatabaseSync, body: unknown): { status: number; json: object } => {
+export const registerClient = (db: DatabaseSync, origins: string[], body: unknown): { status: number; json: object } => {
   const b = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
-  if (!validUris(b.redirect_uris)) return { status: 400, json: { error: "invalid_redirect_uri" } };
+  if (!validUris(b.redirect_uris, origins)) return { status: 400, json: { error: "invalid_redirect_uri" } };
   const grants = b.grant_types;
   if (
     (b.token_endpoint_auth_method !== undefined && b.token_endpoint_auth_method !== "none") ||
@@ -116,7 +120,7 @@ const fail = (reason: string): never => {
   throw new Error(reason);
 };
 
-const fetchMetadata = async (clientId: string, fetchImpl: typeof fetch, lookup: Lookup, signal: AbortSignal): Promise<Client> => {
+const fetchMetadata = async (clientId: string, origins: string[], fetchImpl: typeof fetch, lookup: Lookup, signal: AbortSignal): Promise<Client> => {
   const u = parse(clientId);
   if (
     !u || u.protocol !== "https:" || u.port || u.pathname === "/" || clientId.includes("#") ||
@@ -137,7 +141,7 @@ const fetchMetadata = async (clientId: string, fetchImpl: typeof fetch, lookup: 
     }
   })();
   if (
-    doc?.client_id !== clientId || !validUris(doc.redirect_uris) ||
+    doc?.client_id !== clientId || !validUris(doc.redirect_uris, origins) ||
     (doc.token_endpoint_auth_method !== undefined && doc.token_endpoint_auth_method !== "none")
   ) fail("invalid-document");
   const client_name = clientName(doc.client_name);
@@ -163,12 +167,13 @@ const logFailure = (clientId: string, err: unknown) => {
 export const resolveClient = async (
   db: DatabaseSync,
   clientId: string,
+  origins: string[],
   fetchImpl: typeof fetch = fetch,
   lookup: Lookup = dnsLookup,
   timeoutMs = 5000,
 ): Promise<Client | null> => {
   if (clientId.startsWith("https://")) {
-    return withTimeout((signal) => fetchMetadata(clientId, fetchImpl, lookup, signal), timeoutMs).catch((err) => {
+    return withTimeout((signal) => fetchMetadata(clientId, origins, fetchImpl, lookup, signal), timeoutMs).catch((err) => {
       logFailure(clientId, err);
       return null;
     });

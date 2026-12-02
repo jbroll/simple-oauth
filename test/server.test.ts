@@ -7,6 +7,7 @@ import type { AddressInfo } from "node:net";
 import type { Config } from "../src/config.ts";
 import { openDb } from "../src/db.ts";
 import { pkceS256, randomToken } from "../src/crypto.ts";
+import { resolveClient } from "../src/clients.ts";
 import { createServer } from "../src/server.ts";
 import type { CheckResult } from "../src/usercheck.ts";
 import { verifyAccessToken } from "../kit/resource-server.js";
@@ -17,12 +18,15 @@ const VERIFIER = randomToken(48);
 
 const CSP = "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; form-action 'self'";
 
+const CIMD_ID = "https://code.rkroll.com/.well-known/oauth-client.json";
+const CIMD_DOC = { client_id: CIMD_ID, client_name: "Code", redirect_uris: [REDIRECT] };
+
 async function setup(t: TestContext, waitMs = 5000) {
   const db = openDb(join(mkdtempSync(join(tmpdir(), "so-")), "db.sqlite"));
   const sent: { to: string; text: string }[] = [];
   const logs: string[] = [];
   const cfg: Config = {
-    issuer: "", host: "127.0.0.1", port: 0, dbPath: "", resourceDomain: "rkroll.com", scopes: ["mcp"], trustProxy: false,
+    issuer: "", host: "127.0.0.1", port: 0, dbPath: "", origins: ["https://code.rkroll.com", "http://localhost:9999"], scopes: ["mcp"], trustProxy: false,
     mail: { transport: "file", from: "x@example.com", path: "unused" },
   };
   // Tests replace `answer` to change what the app says about a user.
@@ -31,7 +35,11 @@ async function setup(t: TestContext, waitMs = 5000) {
   };
   const server = createServer(
     cfg, db, async (to, _subject, text) => { sent.push({ to, text }); }, async (e, r) => app.answer(e, r), (l) => logs.push(l),
-    { waitMs },
+    {
+      waitMs,
+      resolve: (id: string) =>
+        resolveClient(db, id, cfg.origins, async () => new Response(JSON.stringify(CIMD_DOC)), async () => [{ address: "93.184.216.34", family: 4 }]),
+    },
   );
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   t.after(() => { server.closeAllConnections(); server.close(); });
@@ -40,9 +48,8 @@ async function setup(t: TestContext, waitMs = 5000) {
 }
 
 // Node fetch has no cookie jar; this one keeps `sid` and sends it even over http, ignoring `Secure`.
-const browser = (base: string) => {
-  let sid = "";
-  return async (path: string, init: RequestInit = {}) => {
+const browser = (base: string, sid = "") => {
+  const b = async (path: string, init: RequestInit = {}) => {
     const headers = new Headers(init.headers);
     if (sid) headers.set("cookie", `sid=${sid}`);
     const res = await fetch(base + path, { ...init, headers, redirect: "manual" });
@@ -52,6 +59,7 @@ const browser = (base: string) => {
     }
     return res;
   };
+  return Object.assign(b, { sid: () => sid });
 };
 
 const post = (fields: Record<string, string>): RequestInit => ({ method: "POST", body: new URLSearchParams(fields) });
@@ -192,7 +200,7 @@ test("missing resource redirects with invalid_target", async (t) => {
   assert.equal(loc.searchParams.get("state"), "xyz");
 });
 
-test("a resource off the configured domain redirects with invalid_target", async (t) => {
+test("a resource on an unlisted origin redirects with invalid_target", async (t) => {
   const { base } = await setup(t);
   const p = authzParams(await register(base));
   p.set("resource", "https://evil.example.com/mcp");
@@ -263,7 +271,7 @@ test("a signed-in user the second app denies is sent back with access_denied", a
   const { b } = await toConsent(base, sent, authzParams(clientId).toString());
   app.answer = (email, resource) => (resource === RESOURCE && email === "a@example.com" ? "allowed" : "denied");
   const p = authzParams(clientId);
-  p.set("resource", "https://other.rkroll.com/mcp");
+  p.set("resource", "https://code.rkroll.com/other");
   const res = await b(`/authorize?${p}`);
   assert.equal(res.status, 302);
   const cb = new URL(res.headers.get("location")!);
@@ -591,4 +599,63 @@ test("the database holds neither the emailed code nor the link token", async (t)
   assert.ok(stored.includes("a@example.com"));
   assert.ok(!stored.includes(token));
   assert.ok(!stored.includes(code));
+});
+
+// Signs in with the emailed code and returns the browser and the location /login/code redirects to.
+async function signInWithCode(b: ReturnType<typeof browser>, sent: { text: string }[], q: string) {
+  const emailPage = await (await b(`/authorize?${q}`)).text();
+  assert.match(emailPage, /action="\/login\/email"/);
+  const codePage = await (await b("/login/email", post({ csrf: csrfOf(emailPage), email: "a@example.com", authz: q }))).text();
+  const code = sent.at(-1)!.text.match(/\b\d{6}\b/)![0];
+  const res = await b("/login/code", post({ csrf: csrfOf(codePage), code, authz: q }));
+  assert.equal(res.status, 303);
+  return res.headers.get("location")!;
+}
+
+const codeFrom = (res: Response) => {
+  assert.equal(res.status, 302);
+  const cb = new URL(res.headers.get("location")!);
+  assert.equal(cb.origin + cb.pathname, REDIRECT);
+  return cb.searchParams.get("code");
+};
+
+test("a metadata-document client on a listed origin skips consent and records none", async (t) => {
+  const { base, db, sent } = await setup(t);
+  const q = authzParams(CIMD_ID).toString();
+  const b = browser(base);
+  const loc = await signInWithCode(b, sent, q);
+  assert.ok(codeFrom(await b(loc)));
+  assert.ok(codeFrom(await b(`/authorize?${q}`)));
+  assert.equal(db.prepare("SELECT count(*) AS n FROM consents").get()!.n, 0);
+});
+
+test("a registered client with a listed redirect still sees the consent page", async (t) => {
+  const { base, sent } = await setup(t);
+  const q = authzParams(await register(base)).toString();
+  const b = browser(base);
+  const res = await b(await signInWithCode(b, sent, q));
+  assert.equal(res.status, 200);
+  assert.match(await res.text(), /Allow access\?/);
+});
+
+test("prompt=login ends a signed-in session and signs in again", async (t) => {
+  const { base, sent } = await setup(t);
+  const q = authzParams(CIMD_ID).toString();
+  const b = browser(base);
+  await signInWithCode(b, sent, q);
+  const oldSid = b.sid();
+  assert.ok(codeFrom(await b(`/authorize?${q}`)));
+
+  const qLogin = `${q}&prompt=login`;
+  const res = await b(`/authorize?${qLogin}`);
+  assert.equal(res.status, 200);
+  assert.match(await res.text(), /action="\/login\/email"/);
+  assert.notEqual(b.sid(), oldSid);
+  const old = await browser(base, oldSid)(`/authorize?${q}`);
+  assert.equal(old.status, 200);
+  assert.match(await old.text(), /action="\/login\/email"/);
+
+  const loc = await signInWithCode(b, sent, qLogin);
+  assert.equal(loc, `/authorize?${q}`);
+  assert.ok(codeFrom(await b(loc)));
 });

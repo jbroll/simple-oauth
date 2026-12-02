@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
-import { type Client, redirectMatches, registerClient, resolveClient, resourceAllowed } from "./clients.ts";
+import { type Client, firstParty, redirectMatches, registerClient, resolveClient, resourceAllowed } from "./clients.ts";
 import type { Config } from "./config.ts";
 import { safeEqual } from "./crypto.ts";
 import {
@@ -59,7 +59,10 @@ async function readBody(req: IncomingMessage): Promise<string | null> {
 
 export function createServer(
   cfg: Config, db: DatabaseSync, mailer: Mailer, userCheck: UserCheck, log: (line: string) => void = console.log,
-  { waitMs = 25_000 } = {},
+  {
+    waitMs = 25_000,
+    resolve = (clientId: string) => resolveClient(db, clientId, cfg.origins),
+  }: { waitMs?: number; resolve?: (clientId: string) => Promise<Client | null> } = {},
 ): http.Server {
   const waiters = new LoginWaiters((sessionHash) => loginStatus(db, sessionHash), waitMs);
   const limits = {
@@ -84,7 +87,7 @@ export function createServer(
   async function validate(p: URLSearchParams): Promise<Validation> {
     const clientId = p.get("client_id");
     const redirectUri = p.get("redirect_uri");
-    const client = clientId ? await resolveClient(db, clientId) : null;
+    const client = clientId ? await resolve(clientId) : null;
     if (!client) return { page: "Unknown client." };
     if (!redirectUri || !redirectMatches(client.redirect_uris, redirectUri)) {
       return { page: "The redirect address is not registered for this client." };
@@ -94,7 +97,7 @@ export function createServer(
     const code_challenge = p.get("code_challenge");
     if (p.get("response_type") !== "code" || !code_challenge || p.get("code_challenge_method") !== "S256") return fail("invalid_request");
     const resource = p.get("resource");
-    if (!resource || !resourceAllowed(resource, cfg.resourceDomain)) return fail("invalid_target");
+    if (!resource || !resourceAllowed(resource, cfg.origins)) return fail("invalid_target");
     const scopes = (p.get("scope") ?? "").split(" ").filter(Boolean);
     if (!scopes.every((s) => cfg.scopes.includes(s))) return fail("invalid_scope");
     const scope = scopes.length ? scopes.join(" ") : cfg.scopes.join(" ");
@@ -102,16 +105,21 @@ export function createServer(
   }
 
   async function authorize(req: IncomingMessage, res: ServerResponse, authz: string) {
-    const v = await validate(new URLSearchParams(authz));
+    const p = new URLSearchParams(authz);
+    const v = await validate(p);
     if (!("ok" in v)) return reject(res, v);
     const a = v.ok;
-    const session = getSession(db, req);
+    let session = getSession(db, req);
+    if (session?.email && p.get("prompt") === "login") {
+      endSession(db, session.idHash);
+      session = null;
+    }
     if (!session?.email) return html(res, 200, emailPage((session ?? newSession(db, res, null)).csrf, authz));
     // The 24 h session may come from signing in for a different app.
     if ((await userCheck(session.email, a.resource)) !== "allowed") {
       return redirect(res, 302, back(a.redirect_uri, { error: "access_denied", state: a.state }));
     }
-    if (!hasConsent(db, session.email, a.client.client_id, a.resource)) {
+    if (!firstParty(a.client, a.redirect_uri, cfg.origins) && !hasConsent(db, session.email, a.client.client_id, a.resource)) {
       return html(res, 200, consentPage(session.csrf, authz, {
         clientName: a.client.client_name ?? a.client.client_id,
         clientHost: a.client.metadataHost ?? "registered client",
@@ -154,7 +162,10 @@ export function createServer(
     endSession(db, f.session.idHash);
     waiters.notify(f.session.idHash, "signed_in");
     newSession(db, res, email);
-    redirect(res, 303, `/authorize?${f.authz}`);
+    // Left in, prompt=login would end the session just created.
+    const p = new URLSearchParams(f.authz);
+    p.delete("prompt");
+    redirect(res, 303, `/authorize?${p}`);
   }
 
   function wait(req: IncomingMessage, res: ServerResponse) {
@@ -204,7 +215,7 @@ export function createServer(
     } catch {
       return json(res, 400, { error: "invalid_client_metadata" });
     }
-    const r = registerClient(db, parsed);
+    const r = registerClient(db, cfg.origins, parsed);
     json(res, r.status, r.json);
   }
 

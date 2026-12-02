@@ -19,7 +19,7 @@ JSON file at `$SIMPLE_OAUTH_CONFIG`, default `./config.json`. [config.example.js
 | `issuer` | Public base URL, for example `https://auth.rkroll.com`. A trailing slash is removed. |
 | `host`, `port` | Address to listen on. Use `127.0.0.1` behind a proxy. |
 | `dbPath` | SQLite file. The directory is created if missing. |
-| `resourceDomain` | Tokens may be issued for any `https` resource URL on this host or its subdomains, for example `rkroll.com` allows `https://code.rkroll.com/mcp`. The URL must be in canonical form (lowercase host, no default port, query or fragment) and becomes the token's exact `aud`. A new service needs no change here. A loopback value such as `127.0.0.1` also allows plain `http`, for local development. |
+| `origins` | Our app origins, for example `["https://code.rkroll.com", "https://app.wicketmap.com"]`. Each entry is a bare origin (scheme, host and port only, as `new URL(entry).origin` spells it) using `https`, or `http` on `localhost`, `127.0.0.1` or `[::1]` for local development. Tokens are issued only for resource URLs on a listed origin, `https` redirect URIs must be on a listed origin (besides the claude.ai callback), and metadata-document clients on a listed origin skip the consent page. A new app needs its origin added here. |
 | `scopes` | Scopes the server grants. |
 | `trustProxy` | `true` behind a reverse proxy, so rate limits use the last `X-Forwarded-For` entry. `false` otherwise. |
 | `mail` | `{"transport":"file","from","path"}` or `{"transport":"smtp","from","host","port","secure","user"?,"pass"?}`. For SMTP, `user` and `pass` default to the `AUTH_EMAIL` and `AUTH_PASS` environment variables. |

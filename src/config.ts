@@ -1,11 +1,12 @@
 import { readFileSync } from "node:fs";
+import { LOOPBACK_HOSTS } from "./clients.ts";
 
 export type Config = {
   issuer: string;
   host: string;
   port: number;
   dbPath: string;
-  resourceDomain: string;
+  origins: string[];
   scopes: string[];
   trustProxy: boolean;
   mail:
@@ -26,10 +27,21 @@ function check(obj: Record<string, unknown>, shape: Record<string, string>, pref
   }
 }
 
+const isOrigin = (e: string): boolean => {
+  try {
+    const u = new URL(e);
+    return u.origin === e && (u.protocol === "https:" || (u.protocol === "http:" && LOOPBACK_HOSTS.has(u.hostname)));
+  } catch {
+    return false;
+  }
+};
+
 export function loadConfig(path = process.env.SIMPLE_OAUTH_CONFIG ?? "./config.json"): Config {
   const c = JSON.parse(readFileSync(path, "utf8"));
   if (c === null || typeof c !== "object") throw new Error("config: must be a JSON object");
-  check(c, { issuer: "string", host: "string", port: "integer", dbPath: "string", resourceDomain: "string", scopes: "strings", trustProxy: "boolean" });
+  check(c, { issuer: "string", host: "string", port: "integer", dbPath: "string", origins: "strings", scopes: "strings", trustProxy: "boolean" });
+  const bad = c.origins.find((e: string) => !isOrigin(e));
+  if (bad !== undefined) throw new Error(`config: "origins" entry ${JSON.stringify(bad)} must be a bare https origin, or http on localhost, 127.0.0.1 or [::1]`);
   const m = c.mail;
   if (m === null || typeof m !== "object") throw new Error(`config: "mail" must be an object`);
   if (m.transport === "smtp") {
