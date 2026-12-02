@@ -16,6 +16,19 @@ The user decided:
 - Button labels: "Sign in with email" for the new option, "Sign in with password" for the existing email-and-password entry.
 - Password sign-in requires a verified email in every app (see "Password sign-in verification").
 
+Defaults applied without an answer from the user (recommended, open to change):
+
+- An email sign-in to an existing account whose email was never verified links to it, marks the email verified, and removes that account's password and its other sessions. Whoever registered the address with a password loses access; the owner can set a new password by reset.
+- Our apps send `prompt=login`, so every "Sign in with email" shows auth.rkroll.com's email page, even within its 24-hour session.
+
+Calls made by the designer (open to change):
+
+- rkr-blog work lands on `main`; code.rkroll.com serves `main` (its `/.well-known/oauth-protected-resource/mcp` answers 404). The `security-2026-12` branch is left alone.
+- `origins` lists only the eleven live apps below. `mailbox.rkroll.com` is added when the imap connector ships.
+- The checklist and rosa-house native shells (Capacitor, `Capacitor.isNativePlatform()`) hide the email button; the browser redirect cannot return into them.
+- Only the user's primary email (`user.email`) is matched. A secondary verified address signs in to its own account; the existing merge flow joins them.
+- checklist's `InviteAcceptPage.tsx` and `MergeAccountFlow.tsx` get the email button beside Google and Apple.
+
 ## Scope / Non-goals
 
 In scope: simple-oauth (server and kit), rowboat (`packages/auth-betterauth`, `packages/auth-betterauth-react`, `packages/server`, `packages/console-web`), jbr-jazz (`packages/hierarchy/backend`), checklist, rosa-house, jscadui (`apps/jscad-web`), wicketmap, rkr-blog; the Apache proxy rule each SPA vhost needs; deploying all of them.
@@ -75,6 +88,7 @@ No database schema changes. better-auth stores the link as an `account` row with
 
 - **Resource check.** A `resource` is allowed when it is canonical (`new URL(r).href === r`, no userinfo, query or fragment) and `new URL(r).origin` is in `origins`. `http:` passes only because the origin itself is listed. This replaces the domain rule and closes the backlog item about naming any port on an rkroll.com host.
 - **Redirect check** (registration, metadata documents). A redirect URI is allowed when it is exactly the claude.ai callback, `http://localhost` or `http://127.0.0.1` on any port (unchanged), or `https:` with its origin in `origins`. No fragment or userinfo (unchanged).
+- **`prompt=login`.** When `/authorize` has `prompt=login` and the session is signed in, the server ends that session and shows the email page on a new anonymous one. The redirect back to `/authorize` after a successful sign-in (server `signIn`) and the waiting page's `signed_in` navigation (`login.js`) drop `prompt` from the query, so the fresh session is not ended again. Other `prompt` values are ignored.
 - **First-party clients skip consent.** On `/authorize` with a signed-in session and an `allowed` user check, the consent page is skipped, and no consent row is written, when the client came from a metadata document (`client_id` is an `https` URL), `new URL(client_id).origin` is in `origins`, and the redirect URI's origin is in `origins`. Every other client keeps the current consent behavior.
 - Docs: `install.md`, `user-manual.md`, `quickstart.md`, `architecture.md`, `config.example.json` and `deploy/config.json` describe `origins` instead of `resourceDomain`, and the user manual describes the consent skip. The backlog item "Resources on rkroll.com may name any port…" is deleted.
 
@@ -82,21 +96,21 @@ No database schema changes. better-auth stores the link as an `account` row with
 
 The kit stays dependency-free (Node built-ins only) and gains a second export, `simple-oauth/kit/email-sign-in`, with types:
 
-- `emailSignInProvider({ issuer, origin })` returns a better-auth `genericOAuth` config entry (a plain object; the kit does not import better-auth): `providerId: "auth-rkroll"`, `clientId` = the client_id above, no `clientSecret`, `authorizationUrl: issuer + "/authorize"`, `tokenUrl: issuer + "/token"`, `pkce: true`, `issuer`, `requireIssuerValidation: true`, `scopes: []`, `authorizationUrlParams: { resource }`, and a `getUserInfo(tokens)` that verifies `tokens.accessToken` with `verifyAccessToken(token, resource, issuer)` and returns `{ id: sub, email: sub, name: sub, emailVerified: true }`, or `null` if verification fails.
+- `emailSignInProvider({ issuer, origin })` returns a better-auth `genericOAuth` config entry (a plain object; the kit does not import better-auth): `providerId: "auth-rkroll"`, `clientId` = the client_id above, no `clientSecret`, `authorizationUrl: issuer + "/authorize"`, `tokenUrl: issuer + "/token"`, `pkce: true`, `issuer`, `requireIssuerValidation: true`, `scopes: []`, `authorizationUrlParams: { resource, prompt: "login" }`, and a `getUserInfo(tokens)` that verifies `tokens.accessToken` with `verifyAccessToken(token, resource, issuer)` and returns `{ id: sub, email: sub, name: sub, emailVerified: true }`, or `null` if verification fails.
 - `clientMetadataHandler({ origin, clientName, redirectUri })` returns a `(req, res) => boolean` handler, like `userCheckHandler`, serving the metadata document at `/.well-known/oauth-client.json` for GET and 405 for other methods.
 - `emailSignIn({ issuer, origin, clientName, redirectUri, isAllowed })` returns `{ provider, handle }`, where `handle(req, res)` tries the metadata handler and then `userCheckHandler({ resource, issuer, isAllowed })`. Apps mount `handle` once.
 
 ### rowboat-auth-betterauth (checklist, rosa-house, jscad, rowboat console)
 
 - `BuildAuthOptions` gains `emailSignIn?: { issuer: string; clientName: string; isAllowed: (email: string) => boolean | Promise<boolean> }`. The origin is taken from `baseUrl`.
-- When set, `buildAuth` adds `genericOAuth({ config: [emailSignInProvider(...)] })` to its plugins (so `migrate()` covers it), and sets `account.accountLinking.trustedProviders` to include `auth-rkroll`, so an email sign-in links to an existing user with that email.
+- When set, `buildAuth` adds `genericOAuth({ config: [emailSignInProvider(...)] })` to its plugins (so `migrate()` covers it), and sets `account.accountLinking.trustedProviders` to include `auth-rkroll` and `requireLocalEmailVerified: false`, so an email sign-in links to an existing user with that email, verified or not. When an `auth-rkroll` account is linked to a user whose `emailVerified` was false, a `databaseHooks.account.create.after` hook sets `emailVerified` true, deletes the user's `credential` account row (the password), and deletes the user's other sessions.
 - `mountAuthRoutes` mounts the kit `handle` before the `/api/auth/*splat` route when `emailSignIn` is set.
 - `auth-betterauth-react`'s client adds `genericOAuthClient()` and exposes a `signInWithEmailLink(callbackURL, errorCallbackURL?)` helper that calls `signIn.oauth2({ providerId: "auth-rkroll", ... })`.
 
 ### jbr-jazz hierarchy backend (wicketmap)
 
 - `BackendConfig` gains the same `emailSignIn` option, built on the same kit export: `genericOAuth` joins `[jazzPlugin(), bearer()]`, the kit `handle` is mounted ahead of the better-auth routes.
-- The existing top-level `accountLinking` is moved to `account.accountLinking`, where better-auth reads it, and `auth-rkroll` is added to its trusted providers when `emailSignIn` is set.
+- The existing top-level `accountLinking` is moved to `account.accountLinking`, where better-auth reads it. When `emailSignIn` is set, `auth-rkroll` is added to its trusted providers with the same `requireLocalEmailVerified: false` and the same unverified-account hook as rowboat.
 
 ### Per-app user check (`isAllowed`)
 
@@ -110,7 +124,7 @@ The kit stays dependency-free (Node built-ins only) and gains a second export, `
 
 | App | Change |
 |---|---|
-| checklist `SignInDialog.tsx` | "Continue with Email" → "Sign in with password"; add "Sign in with email". `EmailAuthDialog` title "Sign In with Email" → "Sign In with Password". |
+| checklist `SignInDialog.tsx` | "Continue with Email" → "Sign in with password"; add "Sign in with email". `EmailAuthDialog` title "Sign In with Email" → "Sign In with Password". `InviteAcceptPage.tsx` and `MergeAccountFlow.tsx` also get "Sign in with email". |
 | rosa-house `SignInForm.tsx` | Password form submit "Sign in" → "Sign in with password"; add a "Sign in with email" button beside "Continue with Google". |
 | jscad `syncEntry.js` | "Sign in to Sync" opens a choice of "Continue with Google" and "Sign in with email" instead of going straight to Google. |
 | rowboat `LoginPage.tsx` | Submit "Sign in" (sign-in mode) → "Sign in with password"; add "Sign in with email" beside Google and Apple. |
@@ -118,7 +132,7 @@ The kit stays dependency-free (Node built-ins only) and gains a second export, `
 | wicketmap `QCLoginScreen.tsx` | "Sign in with Email" → "Sign in with password"; add "Sign in with email". |
 | rkr-blog `/login` | Add "Sign in with email" link to `/admin/auth/email/start`. |
 
-The email button is shown only when the backend has `EMAIL_SIGNIN_ISSUER` set. Each app exposes that the way it already exposes which providers are on, or by a field on an existing config endpoint.
+The email button is shown only when the backend has `EMAIL_SIGNIN_ISSUER` set, and never in a native Capacitor shell. Each app exposes that the way it already exposes which providers are on, or by a field on an existing config endpoint.
 
 ### rkr-blog (own Fastify routes, new file `src/routes/auth-email.ts`)
 
@@ -155,7 +169,7 @@ Each SPA vhost (checklist-app, checklist-test, rosa-app, rosa-test, jscad, app.w
 | access token fails verification | `getUserInfo` returns null; better-auth redirects with its user-info error; rkr-blog answers 400 |
 | new email on rosa-house without an invite | refused by `requirePendingInvite` (unchanged); the user check already answered false, so no mail was sent |
 | new email on rkr-blog not in `allowed_emails` | 403, as `NotInvitedError` does for Google |
-| existing better-auth user whose local email is unverified | better-auth refuses to link (`account not linked`, its `requireLocalEmailVerified` default) |
+| existing better-auth user whose local email is unverified | linked; email marked verified; password and other sessions removed |
 | `EMAIL_SIGNIN_ISSUER` unset | no button, no `.well-known` routes; behavior unchanged |
 
 ## Binding constraints
@@ -178,6 +192,7 @@ simple-oauth:
 - metadata-document client on a listed origin with a listed redirect → code issued without consent page, no consent row.
 - registered client with a listed redirect → consent page shown.
 - metadata-document client on an unlisted origin → consent page shown (or rejected by redirect check).
+- `prompt=login` with a signed-in session → email page on a new session; after sign-in, the redirect to `/authorize` has no `prompt` and issues a code; without `prompt`, a signed-in session goes straight through.
 - kit `emailSignInProvider`: config fields; `getUserInfo` with a valid token → `{id, email, name, emailVerified: true}`; wrong aud / bad signature → null.
 - kit `clientMetadataHandler`: GET → document; POST → 405; other path → false.
 - kit `emailSignIn().handle`: routes both paths, ignores others.
@@ -185,7 +200,8 @@ simple-oauth:
 rowboat-auth-betterauth:
 - `emailSignIn` set → `/sign-in/oauth2` returns an authorize URL with `client_id`, `resource`, `code_challenge`, `code_challenge_method=S256`.
 - callback with a stubbed token endpoint and valid access token → new user created, session cookie set.
-- callback for an email with an existing verified user → same user id, `account` row for `auth-rkroll` added.
+- callback for an email with an existing verified user → same user id, `account` row for `auth-rkroll` added, password kept.
+- callback for an email with an existing unverified user → same user id, `emailVerified` true, `credential` row and other sessions gone.
 - `emailSignIn` unset → no `.well-known` routes, `/sign-in/oauth2` 404.
 
 jbr-jazz hierarchy backend: same three callback cases; `accountLinking` config read from `account.accountLinking`.
