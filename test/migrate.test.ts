@@ -143,7 +143,7 @@ test("a database another process migrated while this one waited for the lock is 
   assert.equal(count(db, "consents"), 2);
 });
 
-test("a scrub failure is logged and the migrated database opens", (t) => {
+test("a scrub failure is logged, the database opens, and the next open scrubs it", (t) => {
   const path = fixture();
   const exec = DatabaseSync.prototype.exec;
   t.mock.method(DatabaseSync.prototype, "exec", function (this: DatabaseSync, sql: string) {
@@ -151,8 +151,23 @@ test("a scrub failure is logged and the migrated database opens", (t) => {
     return exec.call(this, sql);
   });
   const logs: string[] = [];
-  const db = openDb(path, STORE, (s) => logs.push(s));
+  let db = openDb(path, STORE, (s) => logs.push(s));
   assert.deepEqual(logs, ["migration scrub failed: injected vacuum failure"]);
   assert.ok(hasConsent(db, STORE, "a@example.com", "c1", RES));
   assert.equal(count(db, "grants"), 0);
+  db.close();
+  t.mock.restoreAll();
+  assert.ok(readFileSync(path).includes("@example.com"));
+
+  db = openDb(path, STORE, (s) => logs.push(s));
+  assert.equal(logs.length, 1);
+  assert.equal(db.prepare("PRAGMA user_version").get()!.user_version, 2);
+  assert.ok(!readFileSync(path).includes("@example.com"));
+});
+
+test("a fresh database is never scrubbed", (t) => {
+  const exec = t.mock.method(DatabaseSync.prototype, "exec");
+  const db = openDb(join(mkdtempSync(join(tmpdir(), "so-")), "db.sqlite"), STORE);
+  assert.ok(!exec.mock.calls.some((c) => c.arguments[0] === "VACUUM"));
+  assert.equal(db.prepare("PRAGMA user_version").get()!.user_version, 0);
 });
