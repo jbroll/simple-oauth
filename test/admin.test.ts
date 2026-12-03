@@ -72,6 +72,14 @@ test("grants revoke-user revokes that user's grants and prints the count", () =>
   assert.deepEqual(lines, ["2", "0", "0"]);
 });
 
+test("grants revoke-user trims and lowercases the address, as sign-in does", () => {
+  const { db, lines, run, grant } = setup();
+  grant("g1", A);
+  assert.equal(run("grants", "revoke-user", " A@Example.com "), 0);
+  assert.deepEqual(lines, ["1"]);
+  assert.equal(revoked(db, "g1"), true);
+});
+
 test("grants revoke-user under another STORE_SECRET matches nothing", () => {
   const { db, lines, run, grant } = setup(Buffer.alloc(32, 8));
   grant("g1", A);

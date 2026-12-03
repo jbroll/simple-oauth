@@ -44,6 +44,14 @@ AUTH_EMAIL=auth@rkroll.com
 AUTH_PASS=...
 ```
 
+`STORE_SECRET` is required. It keys the hashes that let the server find a person's grants and consents without storing the address. Generate it with `openssl rand -base64 32 | tr '+/' '-_' | tr -d =` and add it to `secrets.env`:
+
+```
+STORE_SECRET=...
+```
+
+The server and the admin CLI exit at startup if it is missing or is not 32 bytes. Changing it signs no one out and breaks no token, but every consent is forgotten, so each client asks for consent once more, and `grants revoke-user` no longer finds grants made before the change. Revoke those by client or grant ID.
+
 Generate `RESOURCE_KEY_SECRET` with `openssl rand -base64 32 | tr '+/' '-_' | tr -d =` and add it to `secrets.env` when `resourceKeys` is set:
 
 ```
@@ -77,13 +85,15 @@ Production is `https://auth.rkroll.com` on the code.rkroll.com VPS (`rkr-blog.rk
 - The local `secrets.env` is copied to `/etc/simple-auth.env` and loaded by the unit.
 - `APACHE_SECURITY_HEADERS` is off because Apache's headers would replace the server's stricter `X-Frame-Options` and `Referrer-Policy`. The server sends HSTS itself.
 
-Admin on the server:
+Admin on the server reads `STORE_SECRET` from the same env file as the unit:
 
 ```
 ssh john@rkr-blog.rkroll.com
 cd /opt/simple-auth
-sudo -u simple-auth env SIMPLE_OAUTH_CONFIG=deploy/config.json node src/admin.ts grants list
+sudo -u simple-auth env SIMPLE_OAUTH_CONFIG=deploy/config.json node --env-file=/etc/simple-auth.env src/admin.ts grants list
 ```
+
+Locally, `npm run admin -- grants list` loads `secrets.env` the way `npm start` does.
 
 Who may sign in is up to each app, through its [user check](user-manual.md#user-check) endpoint, not the admin CLI.
 
@@ -91,8 +101,19 @@ Logs: `sudo journalctl -u simple-auth`.
 
 ## Data
 
-All state is the SQLite file at `dbPath`, which runs in WAL mode: copy the `-wal` and `-shm` files with it, or take a consistent copy with `sqlite3 oauth.db ".backup copy.db"`. It holds clients, consents, grants, hashed refresh tokens and the signing keys. Losing it signs everyone out and invalidates issued tokens. Protect backups like the config.
+All state is the SQLite file at `dbPath`, which runs in WAL mode: copy the `-wal` and `-shm` files with it, or take a consistent copy with `sqlite3 oauth.db ".backup copy.db"`. It holds clients, consents, grants, hashed refresh tokens and the signing keys. Email addresses are stored only encrypted or as keyed hashes. See [Why addresses are sealed](architecture.md#why-addresses-are-sealed). Expired sessions, sign-in requests, codes and refresh tokens, and grants left with no refresh token, are deleted at startup and every hour. Losing the file signs everyone out and invalidates issued tokens. Protect backups like the config.
 
 ## Upgrade
 
 Pull the new code, run `npm install`, restart. The schema is created on start if it is missing. Databases from before per-app user lists keep an unused `users` table. The sign-in link release drops the `email_codes` table and creates `email_logins`, so sign-ins in progress during the upgrade must start again.
+
+### Upgrading to sealed addresses
+
+The release that seals addresses migrates the database the first time it opens it. Before deploying it:
+
+1. Add `STORE_SECRET` to `secrets.env`. The new code does not start without it.
+2. Take a backup of the database, for example `sqlite3 oauth.db ".backup before-sealing.db"`. The server makes no copy of its own, and restoring this backup together with the old code is the only rollback.
+
+The migration keeps clients, signing keys and consents, rewriting each consent as a keyed hash. It deletes every session, sign-in request, auth code, grant and refresh token, because the server holds only hashes of their secrets and so cannot encrypt their addresses. Everyone signed in through a browser signs in again, and each MCP client re-authorizes once. It also drops the unused `users` table. It runs in one transaction: if it fails, startup fails and the database is unchanged. Afterwards it runs `VACUUM` and a WAL checkpoint to clear the old addresses from free pages and the `-wal` file. If those fail, the log shows `migration scrub failed: <error>` and the server keeps running. Stop it and run `sqlite3 oauth.db VACUUM` as the service user.
+
+Once the new version runs, delete that backup and every older backup and copy of the database. They hold plaintext addresses.

@@ -26,6 +26,12 @@ Edit `config.json` for local use:
 
 The file mailer appends each sign-in email, with its link and code, to `data/outbox.txt` instead of sending mail.
 
+Create `secrets.env` with the key that encrypts stored addresses. `npm start` loads it.
+
+```
+echo "STORE_SECRET=$(openssl rand -base64 32 | tr '+/' '-_' | tr -d =)" > secrets.env
+```
+
 ## 2. Start the server
 
 ```

@@ -5,7 +5,11 @@ One Node process, one SQLite file, no build step. Each module in `src/` is a set
 ## Modules
 
 - `config.ts`: loads and validates the JSON config.
-- `db.ts`: opens SQLite (WAL) and creates the schema.
+- `db.ts`: opens SQLite (WAL, `secure_delete` on), migrates and creates the schema.
+- `schema.ts`: the table definitions.
+- `migrate.ts`: the one-time move of an old database to sealed addresses.
+- `cleanup.ts`: deletes expired rows, at startup and hourly.
+- `seal.ts`: seals and opens addresses, and computes the keyed hashes.
 - `crypto.ts`: random tokens, SHA-256, constant-time compare, PKCE.
 - `keys.ts`: Ed25519 signing keys, JWKS, JWT signing.
 - `clients.ts`: redirect URI rules, dynamic registration, client ID metadata document fetch.
@@ -37,6 +41,16 @@ One Node process, one SQLite file, no build step. Each module in `src/` is a set
 7. A refresh runs reuse detection and the token checks first, then asks the app. The refresh token is spent only after an `allowed` answer, so a check that fails to answer leaves it usable for a retry. The final update requires the token to still be unspent; a refresh that lost a race with another one counts as reuse.
 
 Codes, link tokens, refresh tokens and session IDs are stored and looked up by an indexed SHA-256 hash, so raw secrets are never compared or stored. The 6-digit code is hashed together with the session's ID hash, so it only works in the browser that asked.
+
+## Why addresses are sealed
+
+A copy of the database, from a backup, a stolen disk or a misdirected file, should name no one. Each stored address is encrypted with AES-256-GCM under a key derived (HKDF) from a secret only the person or their client holds: the session cookie, the emailed link token, the auth code or the refresh token. The server holds only SHA-256 hashes of those secrets, so it opens an address only while serving a request that presents one. A session's address is sealed under its cookie, a sign-in request's under both the session and the link token, a code's under the code, and a refresh token's under the token itself, sealed again under each new token on rotation.
+
+Two lookups must work without the person present: an admin revoking a user's grants, and the consent check, which must find a consent given in an earlier session. These use HMAC-SHA256 under `STORE_SECRET` (`user_hash` on grants, `consent_hash` on consents). A copy of the database without `STORE_SECRET` reveals nothing about addresses. With `STORE_SECRET` as well, someone can test a guessed address against the hashes, but cannot list addresses.
+
+Root on the running host can still read addresses as requests arrive, from memory or by changing the code. Access tokens and user-check JWTs carry the address as `sub` by protocol, and the `file` mail transport writes it to its output for local development. Rows that serve no purpose are deleted, and `secure_delete` overwrites them, so a copy holds only live state.
+
+`STORE_SECRET` is separate from `RESOURCE_KEY_SECRET` so either can change without the other. Changing it costs only remembered consents and revoke-by-user for older grants, because sessions and tokens do not depend on it.
 
 ## Why our apps skip consent
 

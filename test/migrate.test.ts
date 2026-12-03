@@ -39,6 +39,11 @@ const fixture = () => {
   const path = join(mkdtempSync(join(tmpdir(), "so-")), "db.sqlite");
   const db = new DatabaseSync(path);
   db.exec(OLD);
+  // Rows deleted before the upgrade leave their addresses in free pages, which only VACUUM clears.
+  db.exec(`PRAGMA secure_delete = OFF;
+    WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 500)
+    INSERT INTO sessions SELECT 'gone' || i, 'csrf', 'gone' || i || '@example.com', 1 FROM n;
+    DELETE FROM sessions WHERE expires_at = 1;`);
   db.close();
   return path;
 };
@@ -116,6 +121,25 @@ test("a migration that fails rolls back and leaves the old rows", (t) => {
   const db = new DatabaseSync(path);
   assert.ok(db.prepare("SELECT 1 FROM pragma_table_info('grants') WHERE name = 'email'").get());
   for (const t of [...ADDRESS_TABLES, "users", "clients"]) assert.equal(count(db, t), 1, t);
+  assert.equal(count(db, "consents"), 2);
+});
+
+test("a database another process migrated while this one waited for the lock is left alone", (t) => {
+  const path = fixture();
+  const exec = DatabaseSync.prototype.exec;
+  let raced = false;
+  t.mock.method(DatabaseSync.prototype, "exec", function (this: DatabaseSync, sql: string) {
+    if (sql === "BEGIN IMMEDIATE" && !raced) {
+      raced = true;
+      openDb(path, STORE).close();
+    }
+    return exec.call(this, sql);
+  });
+  const logs: string[] = [];
+  const db = openDb(path, STORE, (s) => logs.push(s));
+  assert.ok(raced);
+  assert.deepEqual(logs, []);
+  assert.ok(hasConsent(db, STORE, "a@example.com", "c1", RES));
   assert.equal(count(db, "consents"), 2);
 });
 

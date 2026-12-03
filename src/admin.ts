@@ -47,7 +47,7 @@ export function runAdmin(db: DatabaseSync, storeSecret: Buffer, argv: string[], 
     case "grants revoke":
       return revokeGrant(db, arg!, at) ? 0 : 1;
     case "grants revoke-user": {
-      const n = revokeUserGrants(db, storeSecret, arg!, at);
+      const n = revokeUserGrants(db, storeSecret, arg!.trim().toLowerCase(), at);
       out(String(n));
       return n ? 0 : 1;
     }
