@@ -601,7 +601,7 @@ test("the database holds neither the emailed code nor the link token", async (t)
 });
 
 const assertNoAddress = (db: ReturnType<typeof openDb>) => {
-  for (const table of ["sessions", "email_logins", "auth_codes"]) {
+  for (const table of ["sessions", "email_logins", "auth_codes", "grants", "refresh_tokens", "consents"]) {
     for (const row of db.prepare(`SELECT * FROM ${table}`).all()) {
       for (const v of Object.values(row)) {
         assert.ok(v instanceof Uint8Array ? !Buffer.from(v).includes("@example.com") : !String(v).includes("@"), `address in ${table}`);
@@ -643,6 +643,20 @@ test("link sign-in leaves no address in sessions, sign-in requests or auth codes
   const code = codeFrom(await b(`/authorize?${q}`))!;
   assertNoAddress(db);
   assert.equal(await exchangeSub(base, clientId, code), "a@example.com");
+});
+
+test("after consent, exchange and two refreshes no table holds an address, and refresh keeps sub", async (t) => {
+  const { base, db, sent } = await setup(t);
+  const { clientId, refresh_token } = await tokens(base, sent);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM consents").get()!.n, 1);
+  let rt = refresh_token;
+  for (let i = 0; i < 2; i++) {
+    const res = await token(base, { grant_type: "refresh_token", refresh_token: rt, client_id: clientId });
+    const body = (await res.json()) as { access_token: string; refresh_token: string };
+    assert.equal((await verifyAccessToken(body.access_token, RESOURCE, base)).sub, "a@example.com");
+    rt = body.refresh_token;
+  }
+  assertNoAddress(db);
 });
 
 // Signs in with the emailed code and returns the browser and the location /login/code redirects to.

@@ -119,7 +119,7 @@ export function createServer(
     if ((await userCheck(session.email, a.resource)) !== "allowed") {
       return redirect(res, 302, back(a.redirect_uri, { error: "access_denied", state: a.state }));
     }
-    if (!firstParty(a.client, a.redirect_uri, cfg.origins) && !hasConsent(db, session.email, a.client.client_id, a.resource)) {
+    if (!firstParty(a.client, a.redirect_uri, cfg.origins) && !hasConsent(db, cfg.storeSecret, session.email, a.client.client_id, a.resource)) {
       return html(res, 200, consentPage(session.csrf, authz, {
         clientName: a.client.client_name ?? a.client.client_id,
         clientHost: a.client.metadataHost ?? "registered client",
@@ -306,7 +306,7 @@ export function createServer(
         if (!("ok" in v)) return reject(res, v);
         const decision = f.form.get("decision");
         if (decision === "approve") {
-          recordConsent(db, f.session.email, v.ok.client.client_id, v.ok.resource);
+          recordConsent(db, cfg.storeSecret, f.session.email, v.ok.client.client_id, v.ok.resource);
           return redirect(res, 303, `/authorize?${f.authz}`);
         }
         if (decision === "deny") return redirect(res, 302, back(v.ok.redirect_uri, { error: "access_denied", state: v.ok.state }));

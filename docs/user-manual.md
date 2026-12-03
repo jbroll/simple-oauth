@@ -233,12 +233,13 @@ An app that offers password sign-in should require a verified email, so an addre
 
 ## Admin CLI
 
-`npm run admin -- <command>` (or `simple-oauth-admin <command>` when installed) reads the same config file as the server and works on its database. Output is tab-separated lines. Exit code 0 on success, 1 when a grant ID does not exist, 2 for an unknown command or missing argument (usage is printed).
+`npm run admin -- <command>` (or `simple-oauth-admin <command>` when installed) reads the same config file and `STORE_SECRET` as the server and works on its database. Output is tab-separated lines. Exit code 0 on success, 1 when a grant ID does not exist or `grants revoke-user` matches nothing, 2 for an unknown command or missing argument (usage is printed).
 
 There are no user commands: each app keeps its own user list (see [User check](#user-check)). Removing someone from an app's list stops their next sign-in, authorize and refresh for that app.
 
-- `clients list`: registered clients (`client_id`, `registered`, name), then client IDs that appear in grants but are not registered, such as CIMD URLs (`client_id`, `cimd`).
+- `clients list`: registered clients (`client_id`, `registered`, name), then client IDs that appear in grants or consents but are not registered, such as CIMD URLs (`client_id`, `cimd`).
 - `clients revoke CLIENT_ID`: delete the registration, delete its consents and revoke its grants. Prints the number of grants revoked.
-- `grants list`: `id`, `email`, `client_id`, `resource`, `scope`, `created_at`, `revoked_at`.
+- `grants list`: `id`, `user_hash` (first 12 hex digits), `client_id`, `resource`, `scope`, `created_at`, `revoked_at`. The database holds no address for a grant, only a keyed hash of it.
 - `grants revoke GRANT_ID`: revoke one grant. Its refresh tokens stop working. Access tokens already issued last until they expire.
+- `grants revoke-user EMAIL`: revoke every grant for that address. Prints the number revoked. It finds grants by the address's keyed hash under `STORE_SECRET`, so after `STORE_SECRET` changes it matches nothing older.
 - `keys rotate`: retire the active signing key and create a new one. Prints the new `kid`.

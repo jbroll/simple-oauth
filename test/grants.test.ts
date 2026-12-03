@@ -10,6 +10,7 @@ import {
   exchangeAuthCode, hasConsent, issueAuthCode, listGrants, recordConsent, refresh, revokeClientGrants, revokeGrant,
   type TokenResult,
 } from "../src/grants.ts";
+import { openSeal, userHash } from "../src/seal.ts";
 import { signUserCheck, type CheckResult } from "../src/usercheck.ts";
 import { deriveResourceKey } from "../src/resourcekey.ts";
 import { unwrapResourceKey } from "../kit/resource-server.js";
@@ -17,6 +18,8 @@ import { generateKeyPairSync } from "node:crypto";
 
 const ISS = "https://auth.example.com";
 const VERIFIER = "v".repeat(43);
+const STORE = Buffer.alloc(32, 7);
+const KEYS = { resourceKeys: {}, resourceKeySecret: null, storeSecret: STORE };
 const params = {
   client_id: "c1", email: "a@example.com", redirect_uri: "http://localhost/cb",
   code_challenge: pkceS256(VERIFIER), resource: "https://code.example.com/mcp", scope: "mcp",
@@ -26,7 +29,7 @@ const setup = () => {
   const db = openDb(join(mkdtempSync(join(tmpdir(), "so-")), "db.sqlite"));
   const code = issueAuthCode(db, params, 1000);
   const exchange = (at = 1001, p: Partial<{ code: string; client_id: string; redirect_uri: string; code_verifier: string }> = {}) =>
-    exchangeAuthCode(db, ISS, { code, client_id: "c1", redirect_uri: params.redirect_uri, code_verifier: VERIFIER, ...p }, at);
+    exchangeAuthCode(db, ISS, { code, client_id: "c1", redirect_uri: params.redirect_uri, code_verifier: VERIFIER, ...p }, at, KEYS);
   return { db, code, exchange };
 };
 
@@ -180,7 +183,7 @@ test("revokeGrant stops refresh", async () => {
   const { db, exchange } = setup();
   const t = ok(exchange()).refresh_token;
   const [g] = listGrants(db);
-  assert.equal(g.email, "a@example.com");
+  assert.equal(g.user_hash, userHash(STORE, "a@example.com"));
   assert.equal(revokeGrant(db, g.id, 1002), true);
   assert.equal(revokeGrant(db, g.id, 1003), false);
   assert.deepEqual(await use(db, t, 1004), bad);
@@ -188,20 +191,65 @@ test("revokeGrant stops refresh", async () => {
 
 test("consent is recorded per email, client and resource", () => {
   const { db } = setup();
-  assert.equal(hasConsent(db, "a@example.com", "c1", params.resource), false);
-  recordConsent(db, "a@example.com", "c1", params.resource, 1000);
-  recordConsent(db, "a@example.com", "c1", params.resource, 1001);
-  assert.equal(hasConsent(db, "a@example.com", "c1", params.resource), true);
-  assert.equal(hasConsent(db, "a@example.com", "c2", params.resource), false);
+  assert.equal(hasConsent(db, STORE, "a@example.com", "c1", params.resource), false);
+  recordConsent(db, STORE, "a@example.com", "c1", params.resource, 1000);
+  recordConsent(db, STORE, "a@example.com", "c1", params.resource, 1001);
+  assert.equal(hasConsent(db, STORE, "a@example.com", "c1", params.resource), true);
+  assert.equal(hasConsent(db, STORE, "a@example.com", "c2", params.resource), false);
+  assert.equal(hasConsent(db, STORE, "b@example.com", "c1", params.resource), false);
+});
+
+test("consent recorded under another STORE_SECRET is not found", () => {
+  const { db } = setup();
+  recordConsent(db, STORE, "a@example.com", "c1", params.resource, 1000);
+  assert.equal(hasConsent(db, Buffer.alloc(32, 8), "a@example.com", "c1", params.resource), false);
+});
+
+test("after exchange, consent and two refreshes no grant, refresh or consent row holds an address", async () => {
+  const { db, exchange } = setup();
+  recordConsent(db, STORE, "a@example.com", "c1", params.resource, 1000);
+  const first = ok(exchange());
+  const second = ok(await use(db, first.refresh_token, 1002));
+  ok(await use(db, second.refresh_token, 1003));
+  for (const table of ["grants", "refresh_tokens", "consents"]) {
+    const rows = db.prepare(`SELECT * FROM ${table}`).all();
+    assert.ok(rows.length > 0);
+    for (const row of rows) {
+      for (const v of Object.values(row)) {
+        assert.ok(v instanceof Uint8Array ? !Buffer.from(v).includes("@") : !String(v).includes("@"), `address in ${table}`);
+      }
+    }
+  }
+});
+
+test("refresh issues sub from the opened address and seals it again under the new token", async () => {
+  const { db, exchange } = setup();
+  const first = ok(exchange());
+  const second = ok(await use(db, first.refresh_token, 1002));
+  assert.equal(claimsOf(second.access_token).sub, "a@example.com");
+  const { email_sealed } = db.prepare("SELECT email_sealed FROM refresh_tokens WHERE used_at IS NULL").get()!;
+  assert.equal(openSeal(second.refresh_token, "refresh", email_sealed as Uint8Array), "a@example.com");
+  assert.equal(openSeal(first.refresh_token, "refresh", email_sealed as Uint8Array), null);
+});
+
+test("a refresh token whose seal won't open is invalid_grant and revokes the grant", async () => {
+  const { db, exchange } = setup();
+  const t = ok(exchange()).refresh_token;
+  db.prepare("UPDATE refresh_tokens SET email_sealed = zeroblob(40)").run();
+  let asked = false;
+  const r = await refresh(db, ISS, { refresh_token: t, client_id: "c1" }, async () => { asked = true; return "allowed"; }, 1002);
+  assert.deepEqual(r, bad);
+  assert.equal(asked, false);
+  assert.ok(listGrants(db)[0].revoked_at);
 });
 
 test("revokeClientGrants revokes grants and deletes consents for that client", () => {
   const { db, exchange } = setup();
   ok(exchange());
-  recordConsent(db, "a@example.com", "c1", params.resource, 1000);
+  recordConsent(db, STORE, "a@example.com", "c1", params.resource, 1000);
   assert.equal(revokeClientGrants(db, "c1", 1002), 1);
   assert.equal(revokeClientGrants(db, "c1", 1003), 0);
-  assert.equal(hasConsent(db, "a@example.com", "c1", params.resource), false);
+  assert.equal(hasConsent(db, STORE, "a@example.com", "c1", params.resource), false);
 });
 
 const claimsOf = (jwt: string) => JSON.parse(Buffer.from(jwt.split(".")[1]!, "base64url").toString());
@@ -211,7 +259,7 @@ test("access tokens for a configured resource carry rk, at exchange and at refre
   const pub = { ...publicKey.export({ format: "jwk" }), kid: "k1" };
   const priv = { ...privateKey.export({ format: "jwk" }), kid: "k1" };
   const secret = Buffer.alloc(32, 9);
-  const keys = { resourceKeys: { [params.resource]: pub }, resourceKeySecret: secret };
+  const keys = { resourceKeys: { [params.resource]: pub }, resourceKeySecret: secret, storeSecret: STORE };
   const { db, code } = setup();
   const first = ok(exchangeAuthCode(db, ISS, { code, client_id: "c1", redirect_uri: params.redirect_uri, code_verifier: VERIFIER }, 1001, keys));
   const want = deriveResourceKey(secret, params.resource, params.email);
