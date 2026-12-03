@@ -26,7 +26,7 @@ async function setup(t: TestContext, waitMs = 5000) {
   const sent: { to: string; text: string }[] = [];
   const logs: string[] = [];
   const cfg: Config = {
-    issuer: "", host: "127.0.0.1", port: 0, dbPath: "", origins: ["https://code.rkroll.com", "http://localhost:9999"], scopes: ["mcp"], trustProxy: false, resourceKeys: {}, resourceKeySecret: null,
+    issuer: "", host: "127.0.0.1", port: 0, dbPath: "", origins: ["https://code.rkroll.com", "http://localhost:9999"], scopes: ["mcp"], trustProxy: false, resourceKeys: {}, resourceKeySecret: null, storeSecret: Buffer.alloc(32, 7),
     mail: { transport: "file", from: "x@example.com", path: "unused" },
   };
   // Tests replace `answer` to change what the app says about a user.

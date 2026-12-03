@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../src/config.ts";
 
+process.env.STORE_SECRET = Buffer.alloc(32, 7).toString("base64url");
+
 const dir = mkdtempSync(join(tmpdir(), "so-cfg-"));
 const base = JSON.parse(readFileSync("config.example.json", "utf8"));
 let n = 0;
@@ -16,6 +18,19 @@ const load = (over: Record<string, unknown>) => {
 
 test("strips trailing slash from issuer", () => {
   assert.equal(load({ issuer: "https://auth.example.com/" }).issuer, "https://auth.example.com");
+});
+
+test("loads STORE_SECRET and requires exactly 32 bytes", () => {
+  const saved = process.env.STORE_SECRET;
+  try {
+    assert.deepEqual(load({}).storeSecret, Buffer.alloc(32, 7));
+    delete process.env.STORE_SECRET;
+    assert.throws(() => load({}), /STORE_SECRET/);
+    process.env.STORE_SECRET = Buffer.alloc(31).toString("base64url");
+    assert.throws(() => load({}), /STORE_SECRET/);
+  } finally {
+    process.env.STORE_SECRET = saved;
+  }
 });
 
 test("throws on a missing field", () => {

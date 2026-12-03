@@ -13,6 +13,7 @@ export type Config = {
   trustProxy: boolean;
   resourceKeys: Record<string, Jwk>;
   resourceKeySecret: Buffer | null;
+  storeSecret: Buffer;
   mail:
     | { transport: "smtp"; from: string; host: string; port: number; secure: boolean; user?: string; pass?: string }
     | { transport: "file"; from: string; path: string };
@@ -68,6 +69,8 @@ export function loadConfig(path = process.env.SIMPLE_OAUTH_CONFIG ?? "./config.j
     resourceKeySecret = Buffer.from(process.env.RESOURCE_KEY_SECRET ?? "", "base64url");
     if (resourceKeySecret.length !== 32) throw new Error("config: RESOURCE_KEY_SECRET must be 32 random bytes, base64url");
   }
+  const storeSecret = Buffer.from(process.env.STORE_SECRET ?? "", "base64url");
+  if (storeSecret.length !== 32) throw new Error("config: STORE_SECRET must be 32 random bytes, base64url");
   const m = c.mail;
   if (m === null || typeof m !== "object") throw new Error(`config: "mail" must be an object`);
   if (m.transport === "smtp") {
@@ -77,5 +80,5 @@ export function loadConfig(path = process.env.SIMPLE_OAUTH_CONFIG ?? "./config.j
     if (m.user !== undefined) check(m, { user: "string", pass: "string" }, "mail.");
   } else if (m.transport === "file") check(m, { from: "string", path: "string" }, "mail.");
   else throw new Error(`config: mail.transport must be "smtp" or "file"`);
-  return { ...c, issuer: c.issuer.replace(/\/$/, ""), resourceKeys: keys, resourceKeySecret };
+  return { ...c, issuer: c.issuer.replace(/\/$/, ""), resourceKeys: keys, resourceKeySecret, storeSecret };
 }
