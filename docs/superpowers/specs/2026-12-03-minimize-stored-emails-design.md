@@ -105,6 +105,12 @@ works for its whole lifetime.
 - New `grants revoke-user EMAIL` revokes every grant whose `user_hash`
   matches and prints the count. It needs `STORE_SECRET`, as the server does.
 - `clients revoke` is unchanged.
+- `clients list` finds client metadata document clients through
+  `consents.client_id` as well as `grants.client_id`, so a client whose
+  grants are gone still shows up and can still be revoked.
+
+**Scrubbing.** `openDb` sets `PRAGMA secure_delete = ON` on every open, so
+deleted rows are overwritten rather than left in free pages.
 
 **Migration.** It runs inside `openDb` when the old columns exist, in one
 transaction:
@@ -114,6 +120,19 @@ transaction:
   MCP client re-authorizes once.
 - `consents` rows are rewritten to `consent_hash`.
 - The tables are rebuilt with the new columns.
+- The leftover `users` table, if present, is dropped. Commit f2266ad removed
+  it from the schema without a `DROP`, so older deployments still have it.
+
+After the commit, the migration runs `VACUUM` and then
+`PRAGMA wal_checkpoint(TRUNCATE)`, which clear old addresses from free pages
+and the WAL file. Neither can run inside the transaction. If either fails,
+startup logs `migration scrub failed: <error>` and continues, because the
+migrated database is valid. (Design call.)
+
+The server makes no copy of the old database. Rollback means restoring the
+operator's own backup taken before the deploy. install.md says to take one,
+and to delete it and every older backup once the new version runs, because
+those copies hold plaintext addresses. (Design call.)
 
 ## Failure contract
 
@@ -130,12 +149,19 @@ transaction:
 ## Binding constraints
 
 - Node 24, `node:sqlite`, `node:crypto` only. `nodemailer` stays the only
-  runtime dependency. Gate: `npm test` (162 passing at d63b69e, before the
-  per-user key work adds its tests).
-- Sizes: `src/grants.ts` 141 lines, `src/emaillogin.ts` 115,
-  `src/session.ts` 30, `src/db.ts` 23, `src/admin.ts` 56, `src/server.ts` 336.
-- The per-user key work (imap-tool spec 2026-12-03-per-user-key-design)
-  lands first. Refresh must still emit `rk` from the opened address.
+  runtime dependency. Gate: `npm test` (177 passing at 1c7660c) and
+  `npm run typecheck`.
+- Sizes at 1c7660c, a record and not a cap: `src/grants.ts` 149 lines,
+  `src/emaillogin.ts` 115, `src/session.ts` 30, `src/db.ts` 23,
+  `src/admin.ts` 56, `src/server.ts` 336. New code goes in new modules:
+  `src/seal.ts` (seal, open, keyed hashes), `src/cleanup.ts`,
+  `src/migrate.ts`. (Design call.)
+- The per-user key work is on main (1c7660c). Refresh must still emit `rk`
+  from the opened address, and imap-tool's end-to-end test
+  (`SIMPLE_OAUTH_DIR=/home/john/src/simple-oauth venv/bin/pytest -m e2e` in
+  /home/john/src/imap-tool) must still pass against this branch.
+- The `file` mail transport writes `To: <address>` to its output file. It is
+  for local development only, so it is exempt from the no-plaintext rule.
 - Deploy waits for the owner's go-ahead. The deployed `secrets.env` gains
   `STORE_SECRET` before the new code starts.
 - Docs change with the code: docs/user-manual.md (admin commands),
@@ -156,5 +182,7 @@ transaction:
 - cleanup removes each expired kind and keeps unexpired used refresh tokens
 - cleanup removes grants with no refresh tokens
 - `grants list` shows no address; `grants revoke-user` revokes the right grants
-- migration from a fixture database with the old schema: consents survive, other rows are gone, a fresh sign-in works
+- migration from a fixture database with the old schema, including a `users` table: consents survive, other rows and `users` are gone, a fresh sign-in works, and the database file and its `-wal` contain no `@` afterwards
+- `clients list` shows a metadata-document client that has consents but no grants
+- `secure_delete` is on after `openDb`
 - each Failure contract row
