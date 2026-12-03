@@ -42,6 +42,20 @@ Codes, link tokens, refresh tokens and session IDs are stored and looked up by a
 
 The consent page protects a person from a client they did not choose. Our own apps sign people in to themselves, so asking whether the app may access the app adds a click and tells nothing. A client counts as ours only when its `client_id` is a metadata document URL on a listed origin and the `redirect_uri` is on a listed origin too, so a registered client or a document hosted elsewhere cannot claim the skip by naming one of our redirect URIs.
 
+## Why origins are an exact list
+
+`origins` replaced a single `resourceDomain` suffix rule, which let a resource name any port or path on any rkroll.com host. Listing each origin makes the list the one place that decides where tokens may point, where the user check request may go, which `https` redirects register and which clients count as ours. `http` passes only because the origin itself is listed. The cost is one config edit and a restart per new app.
+
+## Why email sign-in links to unverified accounts
+
+An app's email-and-password sign-up can leave an account whose address was never verified. If email sign-in refused to link to it, the owner of the address could not sign in. If it linked and left the password, whoever registered the address first would keep access. So linking to an unverified account marks the email verified, deletes the password and ends the user's other sessions; the owner sets a new password by reset. A verified account keeps its password. This is why apps with password sign-in also require verification.
+
+The server proves control of the address only when the person follows the link or types the code, and apps match on the token's `sub`, which is lowercased. They match only the user's primary email.
+
+## Why apps drop the tokens
+
+Apps use auth.rkroll.com to learn an email address, then run their own sessions. They send no `scope`, read `sub` from the access token and discard both tokens. That is why there is no `id_token` or userinfo endpoint, and why app sessions and sync tokens do not depend on this server being up after sign-in. Apps send `prompt=login` so the button always shows the email form, even when a 24-hour session exists here.
+
 ## Why the link only approves
 
 `GET /login/link` changes nothing, because mail scanners fetch links before the person sees them. The link page's form posts the token, and the approval signs in the session that asked, not the browser that opened the link. That browser may be a phone with no session at all, so the confirm form needs no session or CSRF token; the link token is the secret. The confirm page shows the requesting IP and user agent so the person can tell whether they started it. Waiters live in memory, which suits the single-node scope; a restart drops them and the script simply polls again.

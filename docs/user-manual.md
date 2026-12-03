@@ -213,6 +213,18 @@ The hooks pass state from before to after through a `WeakMap` keyed on better-au
 
 If the issuer's keys cannot be fetched or the token fails verification, better-auth redirects to the sign-in's `errorCallbackURL` with an `error` parameter, and no user is created.
 
+### Enabling email sign-in in an app
+
+1. Add the app's public origin to `origins` in the server config and restart it. Without it the server refuses the app's `resource` and redirect URI.
+2. Serve `/.well-known/oauth-client.json` and `/.well-known/oauth-user-check` from the app's backend, which `email.handle` does. When the backend sits behind a single-page-app vhost, proxy the prefix `/.well-known/oauth-` to the backend ahead of the page fallback. Leave `/.well-known/acme-challenge` alone.
+3. Give `isAllowed` the app's own rule: `true` for an open-signup app, or a check against its users and pending invites. The server lowercases the address before asking.
+4. Pass the issuer in an environment variable (`EMAIL_SIGNIN_ISSUER` in our apps). When it is unset the app builds no provider, serves neither `.well-known` path and shows no button, so the app behaves as it did before.
+5. Show a "Sign in with email" button only when that variable is set, and not inside a native shell (Capacitor), where the browser redirect cannot return into the app. Label the existing email-and-password entry "Sign in with password".
+
+The redirect URI is `<origin>/api/auth/callback/auth-rkroll` with the better-auth export, or whatever route the app mounts for the callback otherwise. An app that does not use better-auth calls `/authorize` itself with `response_type=code`, its `client_id`, `redirect_uri`, an S256 `code_challenge`, `resource` and `state`, checks `state` and `iss` on return, posts the code to `/token`, and verifies the access token with `verifyAccessToken`. Apps read the email from that token's `sub` and then discard the access and refresh tokens, because they run their own sessions. The server issues no `id_token` and has no userinfo endpoint.
+
+An app that offers password sign-in should require a verified email, so an address nobody has proved they own cannot hold an account that email sign-in later lands in.
+
 ## Admin CLI
 
 `npm run admin -- <command>` (or `simple-oauth-admin <command>` when installed) reads the same config file as the server and works on its database. Output is tab-separated lines. Exit code 0 on success, 1 when a grant ID does not exist, 2 for an unknown command or missing argument (usage is printed).
