@@ -18,6 +18,10 @@
 - emaillogin logs through `console.error`, not the server's injected log.
 - Revoking an unknown client exits 0 silently.
 - The stub MCP server answers unknown notifications with 200 and an error instead of 202.
+- `STORE_SECRET` and `RESOURCE_KEY_SECRET` decode with Node's lenient base64url, which skips invalid characters. A malformed value that still decodes to 32 bytes is accepted.
+- Each imap-tool `/setup` sign-in leaves a grant whose refresh token was thrown away. Cleanup deletes it after 30 days. Revoking it at once, or skipping refresh tokens for that client, would be tidier.
+- A manual `VACUUM` doesn't set `user_version` 2, so the next start runs the scrub once more.
+- `grants revoke` exits 1 on a grant that is already revoked. The user manual doesn't say so.
 
 ## Tests
 
