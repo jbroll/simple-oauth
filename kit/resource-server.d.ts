@@ -28,6 +28,8 @@ export function userCheckHandler(options: {
   isAllowed: (email: string) => boolean | Promise<boolean>;
 }): (req: IncomingMessage, res: ServerResponse) => boolean;
 
+export function unwrapResourceKey(rk: string, privateJwk: object): Buffer;
+
 export function requireBearer(
   req: IncomingMessage,
   res: ServerResponse,

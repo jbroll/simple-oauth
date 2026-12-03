@@ -1,4 +1,4 @@
-import { createPublicKey, verify } from "node:crypto";
+import { createDecipheriv, createHash, createPrivateKey, createPublicKey, diffieHellman, verify } from "node:crypto";
 
 const CACHE_MS = 10 * 60_000;
 const REFETCH_MS = 30_000;
@@ -99,6 +99,36 @@ export function protectedResourceHandler({ resource, issuer, scopes }) {
     res.end(body);
     return true;
   };
+}
+
+const u32 = (n) => {
+  const b = Buffer.alloc(4);
+  b.writeUInt32BE(n);
+  return b;
+};
+
+// Inverse of simple-oauth's wrapResourceKey: JWE compact, ECDH-ES direct key agreement, A256GCM.
+export function unwrapResourceKey(rk, privateJwk) {
+  const parts = rk.split(".");
+  if (parts.length !== 5 || parts[1] !== "") throw new Error("malformed rk");
+  const [h, , iv, ciphertext, tag] = parts;
+  const header = decode(h);
+  if (header.alg !== "ECDH-ES" || header.enc !== "A256GCM") throw new Error("bad rk header");
+  if (header.kid !== privateJwk.kid) throw new Error("rk kid mismatch");
+  const z = diffieHellman({
+    privateKey: createPrivateKey({ key: privateJwk, format: "jwk" }),
+    publicKey: createPublicKey({ key: { kty: "OKP", crv: "X25519", x: header.epk?.x }, format: "jwk" }),
+  });
+  // RFC 7518 §4.6.2 Concat KDF with AlgorithmID "A256GCM", empty apu and apv.
+  const cek = createHash("sha256")
+    .update(Buffer.concat([u32(1), z, u32(7), Buffer.from("A256GCM"), u32(0), u32(0), u32(256)]))
+    .digest();
+  const decipher = createDecipheriv("aes-256-gcm", cek, Buffer.from(iv, "base64url"), { authTagLength: 16 })
+    .setAAD(Buffer.from(h))
+    .setAuthTag(Buffer.from(tag, "base64url"));
+  const key = Buffer.concat([decipher.update(Buffer.from(ciphertext, "base64url")), decipher.final()]);
+  if (key.length !== 32) throw new Error("rk key is not 32 bytes");
+  return key;
 }
 
 export async function requireBearer(req, res, { resource, issuer }) {
