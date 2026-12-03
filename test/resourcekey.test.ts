@@ -71,7 +71,16 @@ test("unwrapResourceKey rejects a bad tag", () => {
   const tag = b(parts[4]);
   tag[0] ^= 1;
   parts[4] = tag.toString("base64url");
-  assert.throws(() => unwrapResourceKey(parts.join("."), priv));
+  assert.throws(() => unwrapResourceKey(parts.join("."), priv), /unable to authenticate data/);
+});
+
+test("unwrapResourceKey needs equal, non-empty kids", () => {
+  const { pub, priv } = resourceKeyPair();
+  const noKid = (jwk: Jwk) => ({ ...jwk, kid: undefined }) as never;
+  const rk = wrapResourceKey(randomBytes(32), noKid(pub));
+  assert.throws(() => unwrapResourceKey(rk, noKid(priv)), /kid/);
+  const empty = wrapResourceKey(randomBytes(32), { ...pub, kid: "" });
+  assert.throws(() => unwrapResourceKey(empty, { ...priv, kid: "" }), /kid/);
 });
 
 test("unwrapResourceKey rejects a plaintext that is not 32 bytes", () => {

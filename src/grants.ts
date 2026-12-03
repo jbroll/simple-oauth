@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { now, randomToken, sha256, verifyPkce } from "./crypto.ts";
-import { signAccessToken } from "./keys.ts";
+import { signAccessToken, type Jwk } from "./keys.ts";
+import { deriveResourceKey, wrapResourceKey } from "./resourcekey.ts";
 import type { UserCheck } from "./usercheck.ts";
 
 export type TokenResponse = { access_token: string; token_type: "Bearer"; expires_in: 900; refresh_token: string; scope: string };
@@ -8,6 +9,9 @@ export type TokenResult = { ok: true; body: TokenResponse } | { ok: false; error
 export type Grant = {
   id: string; email: string; client_id: string; resource: string; scope: string; created_at: number; revoked_at: number | null;
 };
+
+export type ResourceKeys = { resourceKeys: Record<string, Jwk>; resourceKeySecret: Buffer | null };
+const noKeys: ResourceKeys = { resourceKeys: {}, resourceKeySecret: null };
 
 const CODE_TTL = 60;
 const REFRESH_TTL = 30 * 86400;
@@ -31,12 +35,16 @@ function tx<T>(db: DatabaseSync, fn: () => T): T {
 const revoke = (db: DatabaseSync, grantId: string, at: number) =>
   db.prepare("UPDATE grants SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL").run(at, grantId).changes > 0;
 
-function issueTokens(db: DatabaseSync, issuer: string, g: Grant, at: number): TokenResult {
+function issueTokens(db: DatabaseSync, issuer: string, g: Grant, at: number, keys: ResourceKeys): TokenResult {
   const refresh_token = randomToken();
   db.prepare("INSERT INTO refresh_tokens (token_hash, grant_id, expires_at) VALUES (?, ?, ?)")
     .run(sha256(refresh_token), g.id, at + REFRESH_TTL);
+  const publicJwk = keys.resourceKeys[g.resource];
+  const rk = publicJwk && keys.resourceKeySecret
+    ? { rk: wrapResourceKey(deriveResourceKey(keys.resourceKeySecret, g.resource, g.email), publicJwk) }
+    : {};
   const access_token = signAccessToken(
-    db, { iss: issuer, sub: g.email, aud: g.resource, client_id: g.client_id, scope: g.scope }, at,
+    db, { iss: issuer, sub: g.email, aud: g.resource, client_id: g.client_id, scope: g.scope, ...rk }, at,
   );
   return { ok: true, body: { access_token, token_type: "Bearer", expires_in: 900, refresh_token, scope: g.scope } };
 }
@@ -64,7 +72,7 @@ export function issueAuthCode(
 export function exchangeAuthCode(
   db: DatabaseSync, issuer: string,
   p: { code: string; client_id: string; redirect_uri: string; code_verifier: string },
-  at = now(),
+  at = now(), keys = noKeys,
 ): TokenResult {
   if (!p.code || !p.client_id || !p.redirect_uri || !p.code_verifier) return invalidRequest;
   return tx(db, () => {
@@ -86,12 +94,12 @@ export function exchangeAuthCode(
     db.prepare("INSERT INTO grants (id, email, client_id, resource, scope, created_at) VALUES (?, ?, ?, ?, ?, ?)")
       .run(g.id, g.email, g.client_id, g.resource, g.scope, at);
     db.prepare("UPDATE auth_codes SET used_grant_id = ? WHERE code_hash = ?").run(g.id, sha256(p.code));
-    return issueTokens(db, issuer, g, at);
+    return issueTokens(db, issuer, g, at, keys);
   });
 }
 
 export async function refresh(
-  db: DatabaseSync, issuer: string, p: { refresh_token: string; client_id: string }, check: UserCheck, at = now(),
+  db: DatabaseSync, issuer: string, p: { refresh_token: string; client_id: string }, check: UserCheck, at = now(), keys = noKeys,
 ): Promise<TokenResult> {
   if (!p.refresh_token) return invalidRequest;
   const hash = sha256(p.refresh_token);
@@ -122,7 +130,7 @@ export async function refresh(
       revoke(db, found.id, at);
       return invalidGrant;
     }
-    return issueTokens(db, issuer, found, at);
+    return issueTokens(db, issuer, found, at, keys);
   });
 }
 

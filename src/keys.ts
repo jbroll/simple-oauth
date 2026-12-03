@@ -57,6 +57,6 @@ export function signJwt(db: DatabaseSync, typ: string, claims: object): string {
 
 export const signAccessToken = (
   db: DatabaseSync,
-  claims: { iss: string; sub: string; aud: string; client_id: string; scope: string },
+  claims: { iss: string; sub: string; aud: string; client_id: string; scope: string; rk?: string },
   at = now(),
 ): string => signJwt(db, "at+jwt", { ...claims, iat: at, exp: at + ACCESS_TOKEN_TTL });

@@ -58,3 +58,40 @@ test("origins must be https origins, or http on a loopback host", () => {
   }
   assert.throws(() => load({ origins: undefined, resourceDomain: "rkroll.com" }), /config: "origins"/);
 });
+
+const jwk = { kty: "OKP", crv: "X25519", x: "A".repeat(43), kid: "k1" };
+const rkConfig = { origins: ["https://code.rkroll.com"], resourceKeys: { "https://code.rkroll.com/mcp": jwk } };
+
+test("resourceKeys defaults to {} and the secret to null", () => {
+  const c = load({});
+  assert.deepEqual(c.resourceKeys, {});
+  assert.equal(c.resourceKeySecret, null);
+});
+
+test("resourceKeys are loaded with the secret from RESOURCE_KEY_SECRET", (t) => {
+  t.after(() => delete process.env.RESOURCE_KEY_SECRET);
+  const secret = Buffer.alloc(32, 7);
+  process.env.RESOURCE_KEY_SECRET = secret.toString("base64url");
+  const c = load(rkConfig);
+  assert.deepEqual(c.resourceKeys, rkConfig.resourceKeys);
+  assert.deepEqual(c.resourceKeySecret, secret);
+});
+
+test("resourceKeys entries are validated and name the entry", (t) => {
+  t.after(() => delete process.env.RESOURCE_KEY_SECRET);
+  process.env.RESOURCE_KEY_SECRET = Buffer.alloc(32).toString("base64url");
+  const entry = "https://code.rkroll.com/mcp";
+  const keys = (v: unknown) => ({ ...rkConfig, resourceKeys: { [entry]: v } });
+  assert.throws(() => load({ ...rkConfig, resourceKeys: { "https://other.rkroll.com/mcp": jwk } }), /"resourceKeys" entry "https:\/\/other.rkroll.com\/mcp"/);
+  for (const bad of [{ ...jwk, kty: "EC" }, { ...jwk, crv: "Ed25519" }, { ...jwk, x: undefined }, { ...jwk, kid: "" }, { ...jwk, kid: undefined }, null]) {
+    assert.throws(() => load(keys(bad)), /"resourceKeys" entry "https:\/\/code.rkroll.com\/mcp"/, JSON.stringify(bad));
+  }
+});
+
+test("resourceKeys needs a 32-byte RESOURCE_KEY_SECRET", (t) => {
+  t.after(() => delete process.env.RESOURCE_KEY_SECRET);
+  delete process.env.RESOURCE_KEY_SECRET;
+  assert.throws(() => load(rkConfig), /RESOURCE_KEY_SECRET/);
+  process.env.RESOURCE_KEY_SECRET = Buffer.alloc(31).toString("base64url");
+  assert.throws(() => load(rkConfig), /RESOURCE_KEY_SECRET/);
+});

@@ -10,7 +10,10 @@ import {
   exchangeAuthCode, hasConsent, issueAuthCode, listGrants, recordConsent, refresh, revokeClientGrants, revokeGrant,
   type TokenResult,
 } from "../src/grants.ts";
-import type { CheckResult } from "../src/usercheck.ts";
+import { signUserCheck, type CheckResult } from "../src/usercheck.ts";
+import { deriveResourceKey } from "../src/resourcekey.ts";
+import { unwrapResourceKey } from "../kit/resource-server.js";
+import { generateKeyPairSync } from "node:crypto";
 
 const ISS = "https://auth.example.com";
 const VERIFIER = "v".repeat(43);
@@ -185,4 +188,30 @@ test("revokeClientGrants revokes grants and deletes consents for that client", (
   assert.equal(revokeClientGrants(db, "c1", 1002), 1);
   assert.equal(revokeClientGrants(db, "c1", 1003), 0);
   assert.equal(hasConsent(db, "a@example.com", "c1", params.resource), false);
+});
+
+const claimsOf = (jwt: string) => JSON.parse(Buffer.from(jwt.split(".")[1]!, "base64url").toString());
+
+test("access tokens for a configured resource carry rk, at exchange and at refresh", async () => {
+  const { publicKey, privateKey } = generateKeyPairSync("x25519");
+  const pub = { ...publicKey.export({ format: "jwk" }), kid: "k1" };
+  const priv = { ...privateKey.export({ format: "jwk" }), kid: "k1" };
+  const secret = Buffer.alloc(32, 9);
+  const keys = { resourceKeys: { [params.resource]: pub }, resourceKeySecret: secret };
+  const { db, code } = setup();
+  const first = ok(exchangeAuthCode(db, ISS, { code, client_id: "c1", redirect_uri: params.redirect_uri, code_verifier: VERIFIER }, 1001, keys));
+  const want = deriveResourceKey(secret, params.resource, params.email);
+  assert.deepEqual(unwrapResourceKey(claimsOf(first.access_token).rk, priv), want);
+  const second = ok(await refresh(db, ISS, { refresh_token: first.refresh_token, client_id: "c1" }, async () => "allowed", 1002, keys));
+  assert.deepEqual(unwrapResourceKey(claimsOf(second.access_token).rk, priv), want);
+});
+
+test("access tokens for an unconfigured resource have no rk", () => {
+  const { exchange } = setup();
+  assert.equal("rk" in claimsOf(ok(exchange()).access_token), false);
+});
+
+test("the user-check JWT has no rk", () => {
+  const { db } = setup();
+  assert.equal("rk" in claimsOf(signUserCheck(db, ISS, params.resource, params.email)), false);
 });

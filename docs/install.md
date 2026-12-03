@@ -22,6 +22,7 @@ JSON file at `$SIMPLE_OAUTH_CONFIG`, default `./config.json`. [config.example.js
 | `origins` | Our app origins, for example `["https://code.rkroll.com", "https://app.wicketmap.com"]`. Each entry is a bare origin (scheme, host and port only, as `new URL(entry).origin` spells it) using `https`, or `http` on `localhost`, `127.0.0.1` or `[::1]` for local development. Tokens are issued only for resource URLs on a listed origin, `https` redirect URIs must be on a listed origin (besides the claude.ai callback), and metadata-document clients on a listed origin skip the consent page. A new app needs its origin added here. |
 | `scopes` | Scopes the server grants. |
 | `trustProxy` | `true` behind a reverse proxy, so rate limits use the last `X-Forwarded-For` entry. `false` otherwise. |
+| `resourceKeys` | Optional. Maps a resource URL to the X25519 public JWK (`kty`, `crv`, `x`, non-empty `kid`) its server uses to receive the `rk` claim. Each URL must be on an origin in `origins`. When non-empty, `RESOURCE_KEY_SECRET` must be set. |
 | `mail` | `{"transport":"file","from","path"}` or `{"transport":"smtp","from","host","port","secure","user"?,"pass"?}`. For SMTP, `user` and `pass` default to the `AUTH_EMAIL` and `AUTH_PASS` environment variables. |
 
 Production uses Purelymail:
@@ -42,6 +43,14 @@ Put the credentials in `secrets.env` next to `config.json`. `npm start` loads it
 AUTH_EMAIL=auth@rkroll.com
 AUTH_PASS=...
 ```
+
+Generate `RESOURCE_KEY_SECRET` with `openssl rand -base64 32 | tr '+/' '-_' | tr -d =` and add it to `secrets.env` when `resourceKeys` is set:
+
+```
+RESOURCE_KEY_SECRET=...
+```
+
+Changing the secret changes every user's resource key, so credentials a resource server stored under the old keys can no longer be opened and users must enter them again.
 
 `from` must be an address the Purelymail account may send as. Keep `secrets.env` and `config.json` out of version control and readable only by the service user.
 

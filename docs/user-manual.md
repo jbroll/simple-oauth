@@ -115,6 +115,8 @@ An authorization code is single use and expires after 60 seconds. Exchanging it 
 
 A successful exchange or refresh returns `access_token`, `token_type` `Bearer`, `expires_in` `900`, `refresh_token` and `scope`. Access token claims are `iss`, `sub` (the email), `aud` (the resource URL), `client_id`, `scope`, `iat` and `exp`.
 
+When the token's resource has an entry in `resourceKeys` (see [Install](install.md#configuration)), the access token also carries `rk`, at exchange and at refresh. `rk` is a JWE (ECDH-ES, A256GCM, addressed to that entry's public key) holding a 32-byte key derived from `RESOURCE_KEY_SECRET`, the resource URL and the email: `HKDF-SHA256(ikm = secret, salt = "simple-oauth resource key v1", info = aud + "\n" + sub)`. The same user and resource always get the same key, and different resources get unrelated keys. Tokens for other resources have no `rk`, and the user-check token never has one.
+
 Refresh tokens are opaque, valid for 30 days, and rotated on every use: each refresh returns a new one and spends the old one. Presenting a spent refresh token revokes the whole grant. A refresh token works only for the client it was issued to. Each refresh also asks the app whether the grant's email may still use it.
 
 A bad, unknown, expired, reused or revoked code or refresh token is `invalid_grant`, as is a refresh the app denies or does not answer. A missing parameter is `invalid_request`. Codes and refresh tokens are stored only as SHA-256 hashes.
@@ -151,6 +153,10 @@ createServer(async (req, res) => {
 - `requireBearer(req, res, { resource, issuer })` resolves to the claims of a valid `Authorization: Bearer` token. Otherwise it sends `401` with `WWW-Authenticate: Bearer resource_metadata="<metadata URL>"` and resolves to `null`. Tokens in the query string are ignored.
 
 Access tokens are EdDSA (Ed25519) JWTs valid for 900 seconds. A rotated signing key stays in the JWKS for 900 seconds so tokens it signed still verify.
+
+### Resource key
+
+`unwrapResourceKey(rk, privateJwk)` returns the 32-byte key from an access token's `rk` claim. `privateJwk` is the X25519 private JWK matching the public one in `resourceKeys`. It throws if the header's `alg` or `enc` is wrong, if the header `kid` and the JWK's `kid` are not equal non-empty strings, if the authentication tag fails, or if the plaintext is not 32 bytes. Call it on claims returned by `requireBearer`.
 
 ### Email sign-in export
 

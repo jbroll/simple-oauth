@@ -74,6 +74,14 @@ Any failure to get a clear answer (status, timeout, redirect, bad or oversized b
 
 Node does not strip types from files under `node_modules`, so a resource server that installs the kit as a dependency could not run a `.ts` file. The kit is `.js` with a hand-written `.d.ts`, and uses only `node:crypto` and `fetch` so it adds no dependencies. `kit/better-auth.js` takes better-auth's `genericOAuth` as an argument rather than importing it, so the app's own better-auth is the only copy; better-auth and better-sqlite3 are dev dependencies for its tests. `examples/stub-mcp.ts` imports it the same way a real resource server would.
 
+## Why resource keys
+
+A resource server that stores per-user secrets needs a key for each user that it does not store itself. The server derives that key from a master secret, the resource URL and the email, so nothing per user is stored. A user's key reaches the resource only inside their access token, and the resource can open that user's data only while handling a request with their token.
+
+The key travels as a JWE addressed to the resource's public key because the token's signature protects integrity but not confidentiality. Anything that sees the token, such as a proxy or a log, would otherwise see the key. JWE is a standard format, so a resource server in any language can unwrap it.
+
+A copy of the resource's database, even with its private key, holds no per-user key and decrypts nothing. Someone who can read both this server's `RESOURCE_KEY_SECRET` and the resource's data can derive every key. The master secret is one value, so rotating it orphans everything stored under the old keys.
+
 ## Why loopback redirect ports are ignored
 
 Native clients such as Claude Code listen on a random free port for the redirect, so they cannot register the port ahead of time. RFC 8252 says the authorization server must accept any port for loopback `http` redirects, so for `localhost`, `127.0.0.1` and `[::1]` the port is left out of the comparison. Every other URI must match exactly.

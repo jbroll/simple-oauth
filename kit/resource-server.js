@@ -114,7 +114,7 @@ export function unwrapResourceKey(rk, privateJwk) {
   const [h, , iv, ciphertext, tag] = parts;
   const header = decode(h);
   if (header.alg !== "ECDH-ES" || header.enc !== "A256GCM") throw new Error("bad rk header");
-  if (header.kid !== privateJwk.kid) throw new Error("rk kid mismatch");
+  if (typeof header.kid !== "string" || !header.kid || header.kid !== privateJwk.kid) throw new Error("rk kid mismatch");
   const z = diffieHellman({
     privateKey: createPrivateKey({ key: privateJwk, format: "jwk" }),
     publicKey: createPublicKey({ key: { kty: "OKP", crv: "X25519", x: header.epk?.x }, format: "jwk" }),

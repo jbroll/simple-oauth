@@ -197,9 +197,9 @@ export function createServer(
     const grantType = f.get("grant_type");
     const r: TokenResult | { ok: false; error: string } =
       grantType === "authorization_code"
-        ? exchangeAuthCode(db, cfg.issuer, { code: g("code"), client_id: g("client_id"), redirect_uri: g("redirect_uri"), code_verifier: g("code_verifier") })
+        ? exchangeAuthCode(db, cfg.issuer, { code: g("code"), client_id: g("client_id"), redirect_uri: g("redirect_uri"), code_verifier: g("code_verifier") }, undefined, cfg)
         : grantType === "refresh_token"
-          ? await refresh(db, cfg.issuer, { refresh_token: g("refresh_token"), client_id: g("client_id") }, userCheck)
+          ? await refresh(db, cfg.issuer, { refresh_token: g("refresh_token"), client_id: g("client_id") }, userCheck, undefined, cfg)
           : { ok: false, error: "unsupported_grant_type" };
     return r.ok ? send(200, r.body) : send(400, { error: r.error });
   }
