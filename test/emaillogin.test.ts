@@ -18,7 +18,7 @@ const S1 = sha256("s1");
 
 const setup = () => {
   const dir = mkdtempSync(join(tmpdir(), "so-"));
-  const db = openDb(join(dir, "db.sqlite"));
+  const db = openDb(join(dir, "db.sqlite"), Buffer.alloc(32, 7));
   const sent: { to: string; subject: string; text: string }[] = [];
   const mailer = async (to: string, subject: string, text: string) => { sent.push({ to, subject, text }); };
   const asked: string[][] = [];

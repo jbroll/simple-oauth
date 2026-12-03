@@ -13,7 +13,7 @@ const STORE = Buffer.alloc(32, 7);
 const A = userHash(STORE, "a@example.com");
 
 const setup = (storeSecret = STORE) => {
-  const db = openDb(join(mkdtempSync(join(tmpdir(), "so-")), "db.sqlite"));
+  const db = openDb(join(mkdtempSync(join(tmpdir(), "so-")), "db.sqlite"), STORE);
   const lines: string[] = [];
   const run = (...argv: string[]) => runAdmin(db, storeSecret, argv, (s) => lines.push(s));
   const grant = (id: string, user: string, clientId = "c1") =>

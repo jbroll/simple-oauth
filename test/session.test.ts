@@ -8,7 +8,7 @@ import { openDb } from "../src/db.ts";
 import { getSession, newSession } from "../src/session.ts";
 
 const setup = () => {
-  const db = openDb(join(mkdtempSync(join(tmpdir(), "so-")), "db.sqlite"));
+  const db = openDb(join(mkdtempSync(join(tmpdir(), "so-")), "db.sqlite"), Buffer.alloc(32, 7));
   const start = (email: string | null) => {
     let cookie = "";
     const res = { setHeader: (_: string, v: string) => { cookie = v.split(";")[0]!; } } as unknown as ServerResponse;

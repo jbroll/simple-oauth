@@ -59,5 +59,5 @@ export function runAdmin(db: DatabaseSync, storeSecret: Buffer, argv: string[], 
 
 if (import.meta.main) {
   const cfg = loadConfig();
-  process.exitCode = runAdmin(openDb(cfg.dbPath), cfg.storeSecret, process.argv.slice(2), console.log);
+  process.exitCode = runAdmin(openDb(cfg.dbPath, cfg.storeSecret), cfg.storeSecret, process.argv.slice(2), console.log);
 }

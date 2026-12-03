@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { openDb } from "../src/db.ts";
 import { activeKey, jwks, rotateKey } from "../src/keys.ts";
 
-const tempDb = () => openDb(join(mkdtempSync(join(tmpdir(), "so-")), "db.sqlite"));
+const tempDb = () => openDb(join(mkdtempSync(join(tmpdir(), "so-")), "db.sqlite"), Buffer.alloc(32, 7));
 
 test("activeKey creates one key and then reuses it", () => {
   const db = tempDb();

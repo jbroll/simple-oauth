@@ -15,7 +15,7 @@ const RESOURCE = "https://code.rkroll.com/mcp";
 const ISS = "https://auth.rkroll.com";
 const EMAIL = "a@rkroll.com";
 
-const newDb = () => openDb(join(mkdtempSync(join(tmpdir(), "so-")), "db.sqlite"));
+const newDb = () => openDb(join(mkdtempSync(join(tmpdir(), "so-")), "db.sqlite"), Buffer.alloc(32, 7));
 
 const captureErrors = (t: TestContext) => {
   const lines: string[] = [];

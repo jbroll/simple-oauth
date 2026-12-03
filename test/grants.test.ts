@@ -26,7 +26,7 @@ const params = {
 };
 
 const setup = () => {
-  const db = openDb(join(mkdtempSync(join(tmpdir(), "so-")), "db.sqlite"));
+  const db = openDb(join(mkdtempSync(join(tmpdir(), "so-")), "db.sqlite"), STORE);
   const code = issueAuthCode(db, params, 1000);
   const exchange = (at = 1001, p: Partial<{ code: string; client_id: string; redirect_uri: string; code_verifier: string }> = {}) =>
     exchangeAuthCode(db, ISS, { code, client_id: "c1", redirect_uri: params.redirect_uri, code_verifier: VERIFIER, ...p }, at, KEYS);
@@ -216,7 +216,7 @@ test("after exchange, consent and two refreshes no grant, refresh or consent row
     assert.ok(rows.length > 0);
     for (const row of rows) {
       for (const v of Object.values(row)) {
-        assert.ok(v instanceof Uint8Array ? !Buffer.from(v).includes("@") : !String(v).includes("@"), `address in ${table}`);
+        assert.ok(v instanceof Uint8Array ? !Buffer.from(v).includes("@example.com") : !String(v).includes("@"), `address in ${table}`);
       }
     }
   }

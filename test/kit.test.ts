@@ -18,7 +18,7 @@ import {
 } from "../kit/resource-server.js";
 import { signUserCheck } from "../src/usercheck.ts";
 
-const db = openDb(join(mkdtempSync(join(tmpdir(), "so-")), "db.sqlite"));
+const db = openDb(join(mkdtempSync(join(tmpdir(), "so-")), "db.sqlite"), Buffer.alloc(32, 7));
 let server: Server;
 let issuer: string;
 let resource: string;

@@ -22,7 +22,7 @@ const CIMD_ID = "https://code.rkroll.com/.well-known/oauth-client.json";
 const CIMD_DOC = { client_id: CIMD_ID, client_name: "Code", redirect_uris: [REDIRECT] };
 
 async function setup(t: TestContext, waitMs = 5000) {
-  const db = openDb(join(mkdtempSync(join(tmpdir(), "so-")), "db.sqlite"));
+  const db = openDb(join(mkdtempSync(join(tmpdir(), "so-")), "db.sqlite"), Buffer.alloc(32, 7));
   const sent: { to: string; text: string }[] = [];
   const logs: string[] = [];
   const cfg: Config = {

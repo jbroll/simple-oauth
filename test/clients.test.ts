@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { openDb } from "../src/db.ts";
 import { firstParty, MAX_CLIENT_NAME, redirectAllowed, redirectMatches, registerClient, resolveClient, resourceAllowed } from "../src/clients.ts";
 
-const tmpDb = () => openDb(join(mkdtempSync(join(tmpdir(), "so-")), "db.sqlite"));
+const tmpDb = () => openDb(join(mkdtempSync(join(tmpdir(), "so-")), "db.sqlite"), Buffer.alloc(32, 7));
 const cimdId = "https://app.example.com/oauth/client.json";
 const publicLookup = async () => [{ address: "93.184.216.34", family: 4 }];
 const jsonFetch = (doc: unknown) => async () => new Response(JSON.stringify(doc));
