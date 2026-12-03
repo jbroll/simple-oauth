@@ -1,3 +1,4 @@
+import { createPublicKey } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { LOOPBACK_HOSTS } from "./clients.ts";
 import type { Jwk } from "./keys.ts";
@@ -39,6 +40,15 @@ const isOrigin = (e: string): boolean => {
   }
 };
 
+const parsesAsPublicKey = (k: Jwk): boolean => {
+  try {
+    createPublicKey({ key: k, format: "jwk" });
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 export function loadConfig(path = process.env.SIMPLE_OAUTH_CONFIG ?? "./config.json"): Config {
   const c = JSON.parse(readFileSync(path, "utf8"));
   if (c === null || typeof c !== "object") throw new Error("config: must be a JSON object");
@@ -49,7 +59,7 @@ export function loadConfig(path = process.env.SIMPLE_OAUTH_CONFIG ?? "./config.j
   for (const [resource, k] of Object.entries(keys)) {
     const entry = `config: "resourceKeys" entry ${JSON.stringify(resource)}`;
     if (!c.origins.includes(URL.canParse(resource) ? new URL(resource).origin : "")) throw new Error(`${entry} must be a resource on an origin in "origins"`);
-    if (k?.kty !== "OKP" || k.crv !== "X25519" || typeof k.x !== "string" || typeof k.kid !== "string" || !k.kid) {
+    if (k?.kty !== "OKP" || k.crv !== "X25519" || typeof k.x !== "string" || typeof k.kid !== "string" || !k.kid || !parsesAsPublicKey(k)) {
       throw new Error(`${entry} must be an X25519 public JWK with kty, crv, x and a non-empty kid`);
     }
   }

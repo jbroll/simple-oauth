@@ -83,7 +83,7 @@ test("resourceKeys entries are validated and name the entry", (t) => {
   const entry = "https://code.rkroll.com/mcp";
   const keys = (v: unknown) => ({ ...rkConfig, resourceKeys: { [entry]: v } });
   assert.throws(() => load({ ...rkConfig, resourceKeys: { "https://other.rkroll.com/mcp": jwk } }), /"resourceKeys" entry "https:\/\/other.rkroll.com\/mcp"/);
-  for (const bad of [{ ...jwk, kty: "EC" }, { ...jwk, crv: "Ed25519" }, { ...jwk, x: undefined }, { ...jwk, kid: "" }, { ...jwk, kid: undefined }, null]) {
+  for (const bad of [{ ...jwk, kty: "EC" }, { ...jwk, crv: "Ed25519" }, { ...jwk, x: undefined }, { ...jwk, x: "A".repeat(10) }, { ...jwk, kid: "" }, { ...jwk, kid: undefined }, null]) {
     assert.throws(() => load(keys(bad)), /"resourceKeys" entry "https:\/\/code.rkroll.com\/mcp"/, JSON.stringify(bad));
   }
 });
