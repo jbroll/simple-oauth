@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { sha256 } from "../src/crypto.ts";
 import { openDb } from "../src/db.ts";
 import {
   approveLink, completeLogin, deadLogin, findLink, loginStatus, startEmailLogin, verifyEmailCode,
@@ -13,6 +14,7 @@ import type { UserCheck } from "../src/usercheck.ts";
 const RESOURCE = "https://code.example.com/mcp";
 const ISSUER = "https://auth.example.com";
 const REQ = { clientName: "App", clientHost: "app.example.com", resource: RESOURCE, ip: "192.0.2.1", userAgent: "UA" };
+const S1 = sha256("s1");
 
 const setup = () => {
   const dir = mkdtempSync(join(tmpdir(), "so-"));
@@ -55,7 +57,7 @@ test("a denied or errored email gets no mail, and its pending row can never sign
   await start("s1", "x@example.com");
   await start("s2", "e@example.com");
   assert.equal(sent.length, 0);
-  assert.equal(loginStatus(db, "s1", 1001), "pending");
+  assert.equal(loginStatus(db, S1, 1001), "pending");
   assert.deepEqual(rows().map((r) => r.code_hash), ["", ""]);
 });
 
@@ -65,6 +67,32 @@ test("the row holds neither the code nor the link token in plain text", async ()
   const row = JSON.stringify(rows());
   assert.ok(!row.includes(codeOf()));
   assert.ok(!row.includes(tokenOf()));
+});
+
+test("the row holds the address only sealed", async () => {
+  const { db, start, rows } = setup();
+  await start("s1", "a@example.com");
+  deadLogin(db, "s2", "b@example.com", REQ, 1000);
+  for (const row of rows()) {
+    for (const v of Object.values(row)) {
+      assert.ok(v instanceof Uint8Array ? !Buffer.from(v).includes("@example.com") : !String(v).includes("@"));
+    }
+  }
+});
+
+test("a sealed address opens only with its own session and its own link", async () => {
+  const { db, start, codeOf, tokenOf } = setup();
+  await start("s1", "a@example.com");
+  const [t1, c1] = [tokenOf(), codeOf()];
+  await start("s2", "a@example.com");
+  const [t2, c2] = [tokenOf(), codeOf()];
+  db.prepare(`UPDATE email_logins SET email_by_session = (SELECT email_by_session FROM email_logins WHERE session_hash = ?),
+    email_by_link = (SELECT email_by_link FROM email_logins WHERE session_hash = ?) WHERE session_hash = ?`)
+    .run(S1, S1, sha256("s2"));
+  assert.equal(findLink(db, t2, 1001), null);
+  assert.equal(verifyEmailCode(db, "s2", c2, 1001), null);
+  assert.equal(findLink(db, t1, 1001)!.email, "a@example.com");
+  assert.equal(verifyEmailCode(db, "s1", c1, 1001), "a@example.com");
 });
 
 test("the user agent is stored truncated to 200 characters", async () => {
@@ -128,14 +156,14 @@ test("approving the link makes the session approved and uses up the code; a repe
   const { db, start, tokenOf, codeOf } = setup();
   await start("s1", "a@example.com");
   const token = tokenOf();
-  assert.equal(loginStatus(db, "s1", 1001), "pending");
-  assert.equal(approveLink(db, token, 1001), "s1");
-  assert.equal(loginStatus(db, "s1", 1002), "approved");
-  assert.equal(approveLink(db, token, 1002), "s1");
+  assert.equal(loginStatus(db, S1, 1001), "pending");
+  assert.equal(approveLink(db, token, 1001), S1);
+  assert.equal(loginStatus(db, S1, 1002), "approved");
+  assert.equal(approveLink(db, token, 1002), S1);
   assert.equal(findLink(db, token, 1002), null);
   assert.equal(verifyEmailCode(db, "s1", codeOf(), 1002), null);
   assert.equal(completeLogin(db, "s1", 1003), "a@example.com");
-  assert.equal(loginStatus(db, "s1", 1004), "gone");
+  assert.equal(loginStatus(db, S1, 1004), "gone");
   assert.equal(approveLink(db, token, 1004), null);
   assert.equal(completeLogin(db, "s1", 1004), null);
 });
@@ -144,7 +172,7 @@ test("a dead login is pending and no code signs it in", () => {
   const { db, sent } = setup();
   deadLogin(db, "s1", "a@example.com", REQ, 1000);
   assert.equal(sent.length, 0);
-  assert.equal(loginStatus(db, "s1", 1001), "pending");
+  assert.equal(loginStatus(db, S1, 1001), "pending");
   for (const code of ["000000", "123456", ""]) assert.equal(verifyEmailCode(db, "s1", code, 1001), null);
 });
 
@@ -165,7 +193,7 @@ test("completeLogin before approval returns null and keeps the request", async (
   const { db, start } = setup();
   await start("s1", "a@example.com");
   assert.equal(completeLogin(db, "s1", 1001), null);
-  assert.equal(loginStatus(db, "s1", 1001), "pending");
+  assert.equal(loginStatus(db, S1, 1001), "pending");
 });
 
 test("an expired link cannot be shown or approved, and the request is gone", async () => {
@@ -173,7 +201,7 @@ test("an expired link cannot be shown or approved, and the request is gone", asy
   await start("s1", "a@example.com");
   assert.equal(findLink(db, tokenOf(), 1600), null);
   assert.equal(approveLink(db, tokenOf(), 1600), null);
-  assert.equal(loginStatus(db, "s1", 1600), "gone");
+  assert.equal(loginStatus(db, S1, 1600), "gone");
 });
 
 test("using the code makes the link unusable", async () => {

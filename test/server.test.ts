@@ -596,9 +596,53 @@ test("the database holds neither the emailed code nor the link token", async (t)
   const { base, db, sent } = await setup(t);
   const { t: token, code } = await startLogin(base, sent, authzParams(await register(base)).toString());
   const stored = rows(db);
-  assert.ok(stored.includes("a@example.com"));
   assert.ok(!stored.includes(token));
   assert.ok(!stored.includes(code));
+});
+
+const assertNoAddress = (db: ReturnType<typeof openDb>) => {
+  for (const table of ["sessions", "email_logins", "auth_codes"]) {
+    for (const row of db.prepare(`SELECT * FROM ${table}`).all()) {
+      for (const v of Object.values(row)) {
+        assert.ok(v instanceof Uint8Array ? !Buffer.from(v).includes("@example.com") : !String(v).includes("@"), `address in ${table}`);
+      }
+    }
+  }
+};
+
+const exchangeSub = async (base: string, clientId: string, code: string) => {
+  const res = await token(base, { grant_type: "authorization_code", code, client_id: clientId, redirect_uri: REDIRECT, code_verifier: VERIFIER });
+  return (await verifyAccessToken(((await res.json()) as { access_token: string }).access_token, RESOURCE, base)).sub;
+};
+
+test("code sign-in leaves no address in sessions, sign-in requests or auth codes", async (t) => {
+  const { base, db, sent } = await setup(t);
+  const clientId = await register(base);
+  const q = authzParams(clientId).toString();
+  const { b, html } = await toConsent(base, sent, q);
+  assertNoAddress(db);
+  await b("/consent", post({ csrf: csrfOf(html), authz: q, decision: "approve" }));
+  const code = codeFrom(await b(`/authorize?${q}`))!;
+  assertNoAddress(db);
+  assert.equal(await exchangeSub(base, clientId, code), "a@example.com");
+  assertNoAddress(db);
+});
+
+test("link sign-in leaves no address in sessions, sign-in requests or auth codes", async (t) => {
+  const { base, db, sent } = await setup(t);
+  const clientId = await register(base);
+  const q = authzParams(clientId).toString();
+  const { b, html, link, t: linkToken } = await startLogin(base, sent, q);
+  assertNoAddress(db);
+  assert.match(await (await fetch(link)).text(), /Sign in as a@example\.com/);
+  await approve(base, linkToken);
+  await b("/login/complete", post({ csrf: csrfOf(html), authz: q }));
+  const consent = await (await b(`/authorize?${q}`)).text();
+  assert.match(consent, /as a@example\.com/);
+  await b("/consent", post({ csrf: csrfOf(consent), authz: q, decision: "approve" }));
+  const code = codeFrom(await b(`/authorize?${q}`))!;
+  assertNoAddress(db);
+  assert.equal(await exchangeSub(base, clientId, code), "a@example.com");
 });
 
 // Signs in with the emailed code and returns the browser and the location /login/code redirects to.

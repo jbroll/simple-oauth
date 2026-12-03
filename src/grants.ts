@@ -2,6 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { now, randomToken, sha256, verifyPkce } from "./crypto.ts";
 import { signAccessToken, type Jwk } from "./keys.ts";
 import { deriveResourceKey, wrapResourceKey } from "./resourcekey.ts";
+import { openSeal, seal } from "./seal.ts";
 import type { UserCheck } from "./usercheck.ts";
 
 export type TokenResponse = { access_token: string; token_type: "Bearer"; expires_in: 900; refresh_token: string; scope: string };
@@ -63,9 +64,9 @@ export function issueAuthCode(
   at = now(),
 ): string {
   const code = randomToken();
-  db.prepare(`INSERT INTO auth_codes (code_hash, client_id, email, redirect_uri, code_challenge, resource, scope, expires_at)
+  db.prepare(`INSERT INTO auth_codes (code_hash, client_id, email_sealed, redirect_uri, code_challenge, resource, scope, expires_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
-    .run(sha256(code), p.client_id, p.email, p.redirect_uri, p.code_challenge, p.resource, p.scope, at + CODE_TTL);
+    .run(sha256(code), p.client_id, seal(code, "code", p.email), p.redirect_uri, p.code_challenge, p.resource, p.scope, at + CODE_TTL);
   return code;
 }
 
@@ -77,7 +78,7 @@ export function exchangeAuthCode(
   if (!p.code || !p.client_id || !p.redirect_uri || !p.code_verifier) return invalidRequest;
   return tx(db, () => {
     const row = db.prepare("SELECT * FROM auth_codes WHERE code_hash = ?").get(sha256(p.code)) as
-      | { client_id: string; email: string; redirect_uri: string; code_challenge: string; resource: string; scope: string;
+      | { client_id: string; email_sealed: Uint8Array; redirect_uri: string; code_challenge: string; resource: string; scope: string;
           expires_at: number; used_grant_id: string | null }
       | undefined;
     if (!row) return invalidGrant;
@@ -87,8 +88,10 @@ export function exchangeAuthCode(
     }
     if (row.expires_at < at || row.client_id !== p.client_id || row.redirect_uri !== p.redirect_uri
       || !verifyPkce(p.code_verifier, row.code_challenge)) return invalidGrant;
+    const email = openSeal(p.code, "code", row.email_sealed);
+    if (!email) return invalidGrant;
     const g: Grant = {
-      id: randomToken(16), email: row.email, client_id: row.client_id, resource: row.resource, scope: row.scope,
+      id: randomToken(16), email, client_id: row.client_id, resource: row.resource, scope: row.scope,
       created_at: at, revoked_at: null,
     };
     db.prepare("INSERT INTO grants (id, email, client_id, resource, scope, created_at) VALUES (?, ?, ?, ?, ?, ?)")

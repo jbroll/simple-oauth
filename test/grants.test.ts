@@ -71,6 +71,20 @@ test("unknown code is invalid_grant", () => {
   assert.deepEqual(setup().exchange(1001, { code: "nope" }), bad);
 });
 
+test("the code row holds the address only sealed", () => {
+  const { db } = setup();
+  const row = db.prepare("SELECT * FROM auth_codes").get()!;
+  assert.ok(!Object.values(row).some((v) => typeof v === "string" && v.includes("@")));
+  assert.ok(!Buffer.from(row.email_sealed as Uint8Array).includes("a@example.com"));
+});
+
+test("a code whose sealed address is corrupted is invalid_grant", () => {
+  const { db, exchange } = setup();
+  db.prepare("UPDATE auth_codes SET email_sealed = zeroblob(40)").run();
+  assert.deepEqual(exchange(), bad);
+  assert.equal(listGrants(db).length, 0);
+});
+
 test("mismatched client_id or redirect_uri is invalid_grant", () => {
   assert.deepEqual(setup().exchange(1001, { client_id: "c2" }), bad);
   assert.deepEqual(setup().exchange(1001, { redirect_uri: "http://localhost/other" }), bad);

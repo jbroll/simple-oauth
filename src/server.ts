@@ -260,11 +260,11 @@ export function createServer(
           };
           if (limits.emailIp.hit(ip) && limits.emailAddress.hit(email)) {
             // Not awaited: the response must not wait on the app's answer or the send.
-            void startEmailLogin(db, mailer, userCheck, cfg.issuer, f.session.idHash, email, login)
+            void startEmailLogin(db, mailer, userCheck, cfg.issuer, f.session.id, email, login)
               .catch((e) => log(`error sign-in mail ${e instanceof Error ? e.name : "unknown"}`));
           } else {
             // Over the limit the page and /login/wait look the same, so they reveal nothing about the address.
-            deadLogin(db, f.session.idHash, email, login);
+            deadLogin(db, f.session.id, email, login);
           }
           waiters.notify(f.session.idHash);
         }
@@ -274,14 +274,14 @@ export function createServer(
         const f = await formPost(req, res);
         if (!f) return;
         if (!limits.verifyIp.hit(clientIp(req))) return waitForm(res, 429, f, "Too many attempts. Try again later.");
-        const email = verifyEmailCode(db, f.session.idHash, f.form.get("code") ?? "");
+        const email = verifyEmailCode(db, f.session.id, f.form.get("code") ?? "");
         if (!email) return waitForm(res, 400, f, "That code is wrong or has expired.");
         return signIn(res, f, email);
       }
       case "POST /login/complete": {
         const f = await formPost(req, res);
         if (!f) return;
-        const email = completeLogin(db, f.session.idHash);
+        const email = completeLogin(db, f.session.id);
         if (!email) return waitForm(res, 400, f, "The sign-in link has not been approved yet.");
         return signIn(res, f, email);
       }
