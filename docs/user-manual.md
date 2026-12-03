@@ -241,5 +241,7 @@ There are no user commands: each app keeps its own user list (see [User check](#
 - `clients revoke CLIENT_ID`: delete the registration, delete its consents and revoke its grants. Prints the number of grants revoked.
 - `grants list`: `id`, `user_hash` (first 12 hex digits), `client_id`, `resource`, `scope`, `created_at`, `revoked_at`. The database holds no address for a grant, only a keyed hash of it.
 - `grants revoke GRANT_ID`: revoke one grant. Its refresh tokens stop working. Access tokens already issued last until they expire.
+
+Cleanup deletes a grant, revoked or not, once its last refresh token expires. After that the grant no longer appears in `grants list`, and `grants revoke` with its ID exits 1.
 - `grants revoke-user EMAIL`: revoke every grant for that address, trimmed and lowercased as at sign-in. Prints the number revoked. It finds grants by the address's keyed hash under `STORE_SECRET`, so after `STORE_SECRET` changes it matches nothing older.
 - `keys rotate`: retire the active signing key and create a new one. Prints the new `kid`.

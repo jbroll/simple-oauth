@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cleanup, cleanupTick } from "../src/cleanup.ts";
 import { openDb } from "../src/db.ts";
+import { revokeGrant } from "../src/grants.ts";
 
 const AT = 1000;
 
@@ -44,15 +45,19 @@ test("cleanup deletes expired refresh tokens and keeps an unexpired used one", (
   assert.deepEqual(ids(db, "grants", "id"), ["g1"]);
 });
 
-test("cleanup deletes grants left with no refresh tokens and keeps one with a live token", () => {
+test("cleanup deletes grants left with no refresh tokens, revoked ones included, and keeps one with a live token", () => {
   const { db, grant, token } = setup();
   grant("empty");
   grant("expired");
   grant("live");
+  grant("revoked");
+  revokeGrant(db, "revoked", AT - 10);
   token("t1", "expired", AT);
   token("t2", "live", AT + 1);
+  token("t3", "revoked", AT);
   cleanup(db, AT);
   assert.deepEqual(ids(db, "grants", "id"), ["live"]);
+  assert.equal(revokeGrant(db, "revoked", AT), false);
 });
 
 test("the hourly tick logs a failure instead of throwing", () => {
