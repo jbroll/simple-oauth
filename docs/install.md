@@ -112,8 +112,20 @@ Pull the new code, run `npm install`, restart. The schema is created on start if
 The release that seals addresses migrates the database the first time it opens it. Before deploying it:
 
 1. Add `STORE_SECRET` to `secrets.env`. The new code does not start without it.
-2. Take a backup of the database, for example `sqlite3 oauth.db ".backup before-sealing.db"`. The server makes no copy of its own, and restoring this backup together with the old code is the only rollback.
+2. Take a backup of the database into root's home directory, which only root can read, because it holds plaintext addresses. The server makes no copy of its own, and restoring this backup together with the old code is the only rollback.
 
-The migration keeps clients, signing keys and consents, rewriting each consent as a keyed hash. It deletes every session, sign-in request, auth code, grant and refresh token, because the server holds only hashes of their secrets and so cannot encrypt their addresses. Everyone signed in through a browser signs in again, and each MCP client re-authorizes once. It also drops the unused `users` table. It runs in one transaction: if it fails, startup fails and the database is unchanged. Afterwards it runs `VACUUM` and a WAL checkpoint to clear the old addresses from free pages and the `-wal` file. If those fail, the log shows `migration scrub failed: <error>` and the server keeps running. Stop it and run `sqlite3 oauth.db VACUUM` as the service user.
+```
+sudo sqlite3 /var/lib/simple-auth/data/oauth.db ".backup /root/oauth-before-sealing.db"
+```
 
-Once the new version runs, delete that backup and every older backup and copy of the database. They hold plaintext addresses.
+To roll back, stop `simple-auth`, deploy the old code, copy the backup over `/var/lib/simple-auth/data/oauth.db`, delete the `-wal` and `-shm` files beside it, `chown simple-auth:` the copy, and start the unit.
+
+The migration keeps clients, signing keys and consents, rewriting each consent as a keyed hash. It deletes every session, sign-in request, auth code, grant and refresh token, because the server holds only hashes of their secrets and so cannot encrypt their addresses. Everyone signed in through a browser signs in again, and each MCP client re-authorizes once. It also drops the unused `users` table. It runs in one transaction: if it fails, startup fails and the database is unchanged. Afterwards it runs `VACUUM` and a WAL checkpoint to clear the old addresses from free pages and the `-wal` file. If those fail, the log shows `migration scrub failed: <error>` and the server keeps running. Run the scrub by hand:
+
+```
+sudo systemctl stop simple-auth
+sudo -u simple-auth sqlite3 /var/lib/simple-auth/data/oauth.db VACUUM
+sudo systemctl start simple-auth
+```
+
+Once the new version runs, delete `/root/oauth-before-sealing.db` and every older backup and copy of the database. They hold plaintext addresses.

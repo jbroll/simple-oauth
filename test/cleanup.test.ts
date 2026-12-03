@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { cleanup } from "../src/cleanup.ts";
+import { cleanup, cleanupTick } from "../src/cleanup.ts";
 import { openDb } from "../src/db.ts";
 
 const AT = 1000;
@@ -53,4 +53,13 @@ test("cleanup deletes grants left with no refresh tokens and keeps one with a li
   token("t2", "live", AT + 1);
   cleanup(db, AT);
   assert.deepEqual(ids(db, "grants", "id"), ["live"]);
+});
+
+test("the hourly tick logs a failure instead of throwing", () => {
+  const { db } = setup();
+  db.close();
+  const logs: string[] = [];
+  cleanupTick(db, AT, (s) => logs.push(s));
+  assert.equal(logs.length, 1);
+  assert.match(logs[0]!, /^cleanup failed: /);
 });

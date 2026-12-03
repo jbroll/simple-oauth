@@ -1,4 +1,4 @@
-import { cleanup } from "./cleanup.ts";
+import { cleanup, cleanupTick } from "./cleanup.ts";
 import { loadConfig } from "./config.ts";
 import { now } from "./crypto.ts";
 import { openDb } from "./db.ts";
@@ -11,7 +11,7 @@ const cfg = loadConfig(process.argv[2]);
 const db = openDb(cfg.dbPath, cfg.storeSecret);
 activeKey(db);
 cleanup(db, now());
-setInterval(() => cleanup(db, now()), 3600_000).unref();
+setInterval(() => cleanupTick(db, now(), console.error), 3600_000).unref();
 createServer(cfg, db, createMailer(cfg.mail), createUserCheck(db, cfg.issuer)).listen(cfg.port, cfg.host, () => {
   console.log(`simple-oauth listening on ${cfg.host}:${cfg.port}, issuer ${cfg.issuer}`);
 });

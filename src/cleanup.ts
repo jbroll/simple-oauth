@@ -7,3 +7,12 @@ export function cleanup(db: DatabaseSync, at: number): void {
   }
   db.exec("DELETE FROM grants WHERE id NOT IN (SELECT grant_id FROM refresh_tokens)");
 }
+
+// The hourly run must not stop the server, for example on SQLITE_BUSY while an admin command holds the lock.
+export function cleanupTick(db: DatabaseSync, at: number, log: (s: string) => void): void {
+  try {
+    cleanup(db, at);
+  } catch (e) {
+    log(`cleanup failed: ${(e as Error).message}`);
+  }
+}
