@@ -1,0 +1,5 @@
+version: 2
+secret:
+  # Known-answer test vector; its keys are generated for tests and used nowhere else.
+  ignored_paths:
+    - test/fixtures/resource-key-vector.json
