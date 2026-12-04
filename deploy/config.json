@@ -18,6 +18,14 @@
     "https://stockademade.com"
   ],
   "scopes": ["mcp"],
+  "resourceKeys": {
+    "https://mailbox.rkroll.com/mcp": {
+      "kty": "OKP",
+      "crv": "X25519",
+      "x": "jfBjHhfxX2j2dQ8u1UPpfQf_ybMMnnLxvIRqOHYdlzE",
+      "kid": "aAygTGcYHS4"
+    }
+  },
   "trustProxy": true,
   "mail": {
     "transport": "smtp",
